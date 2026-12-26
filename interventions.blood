@@ -1,0 +1,141 @@
+namespace laps
+
+// Fixed text only. A log can choose a rule, never supply an instruction.
+priv struct Intervention {
+    owner: str, action: str, verification: str,
+}
+
+priv fn intervention(rule: str) -> Intervention {
+    match rule {
+        "missing_tsc" => Intervention {
+            owner: "Project typecheck script",
+            action: "Check package.json for a typecheck script and a local TypeScript dependency. Use the project's package manager to run that script from the package directory. Skip intentional missing-tool fixtures.",
+            verification: "From a clean agent shell with project dependencies installed, run the script once. It should reach the compiler without requiring a global tsc.",
+        },
+        "file_probe" => Intervention {
+            owner: "Job monitoring script",
+            action: "Check if test -s is waiting for a non-empty file. If so, wait for the producer to finish with a timeout, then check once. Handle a failed producer separately.",
+            verification: "Try a delayed output and a failed job. Expect the delayed output to be detected and the failure to surface without endless file checks.",
+        },
+        "zsh_path" => Intervention {
+            owner: "Agent shell instructions",
+            action: "In zsh, use file_path or target in loops. Assigning to path replaces the shell's PATH and can hide installed commands.",
+            verification: "Run command -v tail inside and after a file_path loop in a fresh zsh. Both lookups should match the one before the loop.",
+        },
+        "github_checks" => Intervention {
+            owner: "CI monitoring script",
+            action: "Start one gh run watch RUN_ID --exit-status per run. Reuse that watcher until it exits and fetch logs only on failure.",
+            verification: "On the next three builds, check for one watcher per run and no identical status polls while it runs.",
+        },
+        "pending_checks" => Intervention {
+            owner: "Pull request checks script",
+            action: "Handle exit 8 from gh pr checks as pending. Wait once with gh pr checks --watch and propagate its final status.",
+            verification: "Try a pending PR and a failing PR. Pending checks should wait without a retry loop and a failed check must still fail.",
+        },
+        "workspace_id" => Intervention {
+            owner: "MCP integration",
+            action: "Resolve workspace_id when selecting a workspace. Validate it before dispatch and clear it on workspace switch. Ask for a selection if ambiguous.",
+            verification: "Switch workspaces and make one read in each. Both should reach the selected workspace without a missing workspace_id error.",
+        },
+        "missing_command" => Intervention {
+            owner: "Project setup script",
+            action: "Identify the missing tool in the example locally. Check command -v TOOL in the agent shell and use the project's pinned runner. Stop the batch if the check fails.",
+            verification: "In a fresh agent shell, run the check and one dependent command. With the tool absent, expect one setup error and no dependent calls.",
+        },
+        "identical_reads" => Intervention {
+            owner: "Agent read hook",
+            action: "After two identical reads of the same file range, remind the agent once to reuse the result. Reset on a change and allow explicit verification.",
+            verification: "Try three identical reads, then edit and read again. Expect one reminder and fresh content after the edit.",
+        },
+        "unchanged_shell" => Intervention {
+            owner: "Agent tool wrapper",
+            action: "Inspect the example for polling. For a read-only status check, wait for a change or double the delay up to 60s. Leave required verification and writes alone.",
+            verification: "Compare the next three similar jobs. Look for fewer unchanged polls and confirm each final state is still reported.",
+        },
+        "batch_errors" => Intervention {
+            owner: "Batch launcher",
+            action: "Check whether the failures share a prerequisite. If so, run one representative job first and launch the rest only after it succeeds.",
+            verification: "With the prerequisite missing, expect a single failure. Restore it and confirm every job runs once.",
+        },
+        _ => Intervention {
+            owner: "Agent retry policy",
+            action: "Check whether exit 1 means an expected false result, such as a file test. Branch on that result. For a real failure, change an input or prerequisite before retrying.",
+            verification: "Try a false condition and a genuine failure. The condition should branch once and the failure should be reported without an identical retry.",
+        },
+    }
+}
+
+// Session start is also the clock used by --since. Unknown and future
+// timestamps are never evidence that a problem went away.
+priv const RECENT_DAYS: u64 = 30
+
+@derive(Copy)
+priv enum Age { Recent, Older, Unknown }
+
+priv fn session_age(started: str, now_ms: i64) -> Age {
+    let .Ok(stamp) = try std.time.parse_rfc3339(started) else { return .Unknown }
+    let ms = stamp.ns / 1000000i64
+    if ms > now_ms { return .Unknown }
+    if ms >= now_ms - RECENT_DAYS.to_i64() * 86400000i64 { .Recent } else { .Older }
+}
+
+priv fn decide(mut row: Recommendation, coverage: Vec<Coverage>) {
+    let active = 0u64
+    let seen = 0u64
+    let recurring = false
+    let multiple_days = false
+    for group in row.sources {
+        row.recent_sessions += group.recent_sessions
+        row.recent_count += group.recent_count
+        row.undated_sessions += group.undated_sessions
+        if group.recent_sessions >= 2 { recurring = true }
+        if group.multiple_recent_days { multiple_days = true }
+        for c in coverage {
+            if c.source == group.source && (c.recent_with_calls ?? 0) > 0 {
+                active += 1
+                seen += c.recent_with_calls ?? 0
+            }
+        }
+    }
+    if row.recent_sessions == 0 {
+        if row.undated_sessions > 0 {
+            row.decision = "review"
+            row.reason = "Some matches have no reliable date. Check the example before changing anything."
+        } else if active < row.sources.len() {
+            row.decision = "recheck"
+            row.reason = "An affected source has no recent sessions with calls. Recheck next time you use it."
+        } else {
+            row.decision = "no_change"
+            row.reason = "No qualifying repeat in ${plural(seen, "recent session")} with calls on the affected sources. Leave the setup alone."
+        }
+    } else if row.rule == "zsh_path" {
+        row.decision = "change"
+        row.reason = if multiple_days {
+            "The same zsh pitfall recurred. Add this guidance to the affected agent's zsh instructions."
+        } else { "A zsh path loop coincided with a lookup failure. Correct the loop locally before adding any shared rule." }
+    } else if !recurring {
+        row.decision = "monitor"
+        row.reason = "At most one recent session per affected source. Wait for another occurrence before adding a permanent rule."
+    } else if !multiple_days {
+        row.decision = "review"
+        row.reason = "Recent matches cluster on one day per source. Check for a single task or intentional test before changing the setup."
+    } else if row.level == "review" || row.rule == "missing_command" || row.rule == "missing_tsc" {
+        row.decision = "review"
+        row.reason = if row.rule == "missing_command" {
+            "Different tools can trigger this rule. Confirm which prerequisite recurs in the same project."
+        } else { "The pattern recurred, but the calls may be intentional. Check one example first." }
+    } else {
+        row.decision = "change"
+        row.reason = "This recurred in multiple recent sessions on the same source. Try a scoped change there."
+    }
+}
+
+priv fn priority(decision: str) -> u64 {
+    match decision {
+        "change" => 0,
+        "review" => 1,
+        "monitor" => 2,
+        "recheck" => 3,
+        _ => 4,
+    }
+}

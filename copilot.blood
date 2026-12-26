@@ -149,7 +149,7 @@ priv fn copilot_record(mut p: Parser, obj: std.json.DocNode) {
 
 priv fn scan_copilot(mut h: History, path: str, opts: Options) needs { std.sys.Fs } {
     let parser = Parser {
-        copilot: CopilotState { active: true }, tracker: Tracker { measuring: opts.command == "waste", advising: opts.command == "recommend", detail: opts.command == "explain" },
+        copilot: CopilotState { active: true }, tracker: Tracker { measuring: estimates_enabled(opts), advising: opts.command == "recommend", detail: opts.command == "explain" },
     }
     let .Ok(p) = try parse_file(path, opts, move parser) else { h.skipped += 1; return }
     if !p.header { h.skipped += 1; return }

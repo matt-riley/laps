@@ -23,7 +23,7 @@ priv fn signal(mut t: Tracker, rule: str, previous: u64 = 0) {
 // Recognise a few literal status commands. Do not evaluate shell syntax,
 // follow aliases, or treat a phrase in the middle of a script as a command.
 @derive(Copy)
-priv enum Check { Other, Pull, Run }
+priv enum Check { Other, Pull, Run, ZshPath, FileTest }
 
 priv fn github_check(cmd: str) -> Check {
     if cmd.contains("\n") || cmd.contains("&&") || cmd.contains(";") || cmd.contains("||")
@@ -45,7 +45,7 @@ priv fn github_check(cmd: str) -> Check {
     .Other
 }
 
-priv fn codex_check(item: std.json.DocNode) -> Check {
+priv fn codex_check(item: std.json.DocNode, exit: Option<i64> = .None) -> Check {
     let .Some(args) = item.get("command") else { return .Other }
     if !args.is_array() || args.len() < 3 { return .Other }
     let it = args.elems()
@@ -65,7 +65,36 @@ priv fn codex_check(item: std.json.DocNode) -> Check {
     let flag = second.as_str() ?? ""
     if flag != "-lc" && flag != "-c" { return .Other }
     let .Some(last) = it.next(args) else { return .Other }
-    github_check(last.as_str() ?? "")
+    let cmd = last.as_str() ?? ""
+    if program == "zsh" && zsh_path_loop(cmd) { return .ZshPath }
+    // Exit 1 from a guard can be an expected false condition. A later
+    // command could also have failed, so recommend inspecting the guard.
+    if (exit ?? 0) == 1 && cmd.trim().starts_with("test -s ")
+        && field_text(item, "aggregated_output").trim().is_empty() { return .FileTest }
+    github_check(cmd)
+}
+
+// Reject quoted examples and ambiguous prefixes. Recognising a loop is
+// only a hint until the failed invocation also reports a zsh lookup error.
+priv fn zsh_path_loop(cmd: str) -> bool {
+    let .Ok(pos) = try cmd.find("for path in ") else { return false }
+    let prefix = cmd[0..pos].trim()
+    if !prefix.is_empty() && !prefix.ends_with(";") && !cmd[0..pos].ends_with("\n") { return false }
+    if prefix.contains("<<") || prefix.contains("`") { return false }
+    let quote = 0u8
+    let escaped = false
+    for i in 0..prefix.len() {
+        let c = prefix.byte(i)
+        if escaped { escaped = false; continue }
+        if c == 92 && quote != 39 { escaped = true; continue }
+        if quote != 0 {
+            if c == quote { quote = 0 }
+        } else if c == 39 || c == 34 { quote = c }
+        else if c == 35 { return false }
+    }
+    if escaped || quote != 0 { return false }
+    let loop_text = cmd[pos..cmd.len()]
+    loop_text.contains("; do ") || loop_text.contains(";do ") || loop_text.contains("; do\n") || loop_text.contains("\ndo ")
 }
 
 priv fn missing_command(text: str) -> bool {
@@ -73,10 +102,24 @@ priv fn missing_command(text: str) -> bool {
         || text.contains("is not recognized as the name of a cmdlet")
 }
 
+// Classify a few fixed diagnostics without saving arbitrary tool names.
+priv fn lookup_rule(check: Check, error: str) -> str {
+    let compiler = false
+    for raw in error.split("\n") {
+        let line = raw.trim()
+        if check is .ZshPath && line.starts_with("zsh:") && line.contains(": command not found: ") {
+            return "zsh_path"
+        }
+        if line.ends_with(": command not found: tsc") || line.ends_with(": tsc: command not found")
+            || line == "tsc: command not found" { compiler = true }
+    }
+    if compiler { "missing_tsc" } else { "missing_command" }
+}
+
 priv fn shell_issue(mut t: Tracker, check: Check, code: Option<i64>, error: str) {
     if !t.advising { return }
     if check is .Pull && (code ?? 0) == 8 { signal(mut t, "pending_checks") }
-    else if missing_command(error) { signal(mut t, "missing_command") }
+    else if missing_command(error) { signal(mut t, lookup_rule(check, error)) }
 }
 
 priv fn mcp_issue(mut t: Tracker, text: str) {

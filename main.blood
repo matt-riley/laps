@@ -57,7 +57,7 @@ priv fn since(value: str, now: i64) -> i64 fails { Usage } {
 }
 
 priv fn options(args: Vec<str>, now: i64) -> Options fails { Usage } {
-    let o = Options {}
+    let o = Options { as_of_ms: now / 1000000i64 }
     let i = 0u64
     if args.len() > 0 && !args[0].starts_with("-") {
         o.command = args[0].clone()
@@ -227,7 +227,7 @@ priv fn default_roots(mut opts: Options, multi: bool) needs { std.sys.Env, std.s
 // combining agents. Existing unreadable inputs still make a partial report.
 priv fn all_sources(opts: Options) -> u8
     needs { std.sys.Env, std.sys.Fs, LocalSqlite, std.sys.Stdio } fails { std.sys.IoError } {
-    let advice = Advice { source: "all" }
+    let advice = Advice { source: "all", as_of_ms: opts.as_of_ms }
     let waste = waste_report(opts)
     for name in ["pi", "codex", "claude", "antigravity", "opencode", "copilot"] {
         let local = opts.clone()
@@ -279,7 +279,7 @@ priv fn run_cli(args: Vec<str>) -> u8
         return show_waste(move waste, opts)?
     }
     if opts.command == "recommend" {
-        let advice = Advice { source: opts.source.clone() }
+        let advice = Advice { source: opts.source.clone(), as_of_ms: opts.as_of_ms }
         advise(mut advice, h, opts)
         return show_advice(move advice, opts)?
     }

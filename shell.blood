@@ -44,7 +44,8 @@ priv struct Rerun { repeat_ok: u64 = 0, compared: u64 = 0, unchanged: u64 = 0, r
 priv fn shell_command(mut t: Tracker, name: str, key: str, failed: bool, output: str, check: Check = .Other) -> Rerun {
     t.data.results += 1
     let content = if name == "read" { output.clone() } else { "" }
-    observe(mut t, name, key, failed, false, content, true)
+    let retry_rule = if check is .FileTest { "file_probe" } else { "repeat_failure" }
+    observe(mut t, name, key, failed, false, content, true, false, retry_rule)
     compare_shell(mut t, name, key, failed, output, check)
 }
 
@@ -75,7 +76,7 @@ priv fn compare_shell(mut t: Tracker, name: str, key: str, failed: bool, output:
             repeat.compared += 1
             if prev.output == output {
                 if t.advising && name != "read" && t.line != prev.line {
-                    let rule = if check is .Other { "unchanged_shell" } else { "github_checks" }
+                    let rule = if check is .Pull || check is .Run { "github_checks" } else { "unchanged_shell" }
                     signal(mut t, rule, prev.line)
                 }
                 same_line = prev.line
@@ -111,7 +112,7 @@ priv fn compare_shell(mut t: Tracker, name: str, key: str, failed: bool, output:
         break
     }
     if t.measuring && same_line > 0 {
-        let github = if check is .Other { false } else { true }
+        let github = check is .Pull || check is .Run
         let bytes = t.text_bytes ?? output.len()
         duplicate(mut t, name == "read", github, same_line, same_index, same_ms, bytes, same_preview)
     }

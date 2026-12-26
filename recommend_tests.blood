@@ -138,3 +138,174 @@ test "recommend identifies repeat failures but only across distinct result lines
     assert report.recommendations[0].rule == "repeat_failure"
     assert report.recommendations[0].count == 3
 }
+
+test "recommend prioritises multiple recent sessions and chooses recent evidence before limiting" {
+    let old = Session {
+        id: "old", started: "1970-01-01T00:00:00Z", calls: 200,
+        signals: [
+            Signal { rule: "github_checks", count: 100, first: 1, last: 101 },
+            Signal { rule: "pending_checks", count: 50, first: 105, last: 155 },
+        ],
+    }
+    let current = Session {
+        id: "now", started: "1970-02-01T00:00:00Z", calls: 6,
+        signals: [Signal { rule: "pending_checks", count: 3, first: 2, last: 4 }],
+    }
+    let other = current.clone()
+    other.id = "abc"
+    other.started = "1970-01-02T00:00:00Z"
+    let report = Advice { source: "codex", as_of_ms: 2678400000i64 }
+    advise(mut report, History { sessions: [current, old, other] }, Options { source: "codex" })
+    rank_advice(mut report, 2)
+    assert report.matched == 2 && (report.coverage[0].recent_with_calls ?? 0) == 2
+    let first = report.recommendations[0]
+    assert first.rule == "pending_checks" && first.decision == "change"
+    assert first.count == 56 && first.recent_count == 6 && first.recent_sessions == 2
+    assert first.sources[0].example.id == "abc"
+    let last = report.recommendations[1]
+    assert last.decision == "no_change" && last.reason.contains("2 recent sessions")
+    assert last.repeat_calls == 100 && last.recent_count == 0
+    assert print_advice(report, false).contains("If it recurs")
+}
+
+test "recommend distinguishes inactive sources and unreliable dates from non-recurrence" {
+    let h = History { sessions: [
+        Session { id: "old", started: "1970-01-01T00:00:00Z", calls: 10,
+            signals: [Signal { rule: "workspace_id", count: 5, first: 1, last: 5 }] },
+        Session { id: "empty", started: "1970-02-01T00:00:00Z" },
+    ] }
+    let report = Advice { source: "all", as_of_ms: 2678400000i64 }
+    advise(mut report, h, Options { source: "copilot" })
+    advise(mut report, History { sessions: [Session { calls: 5, started: "1970-02-01T00:00:00Z" }] }, Options {})
+    rank_advice(mut report, 5)
+    assert report.recommendations[0].decision == "recheck"
+    assert (report.coverage[0].recent_with_calls ?? 0) == 0 && (report.coverage[1].recent_with_calls ?? 0) == 1
+    for bad in ["", "invalid", "1970-02-02T00:00:00Z"] {
+        h.sessions[0].started = bad.clone()
+        let unknown = Advice { source: "copilot", as_of_ms: 2678400000i64 }
+        advise(mut unknown, h, Options { source: "copilot" })
+        rank_advice(mut unknown, 5)
+        assert unknown.recommendations[0].decision == "review"
+        assert unknown.recommendations[0].undated_sessions == 1
+    }
+}
+
+test "recommend monitors single incidents per source and excludes initial reads from repeat counts" {
+    let s = Session {
+        id: "thread", started: "1970-01-01T00:00:00Z", calls: 9,
+        sequences: [
+            Sequence { count: 3, batches: 3, identical: 2, first: 5, last: 9 },
+            Sequence { count: 6, batches: 6, identical: 5, first: 12, last: 22 },
+        ],
+    }
+    let report = Advice { source: "all" }
+    session_advice(mut report, "pi", s, 3)
+    session_advice(mut report, "codex", s, 3)
+    rank_advice(mut report, 5)
+    let row = report.recommendations[0]
+    assert row.decision == "monitor" && row.recent_sessions == 2
+    assert row.count == 18 && row.repeat_calls == 14
+    assert row.owner == "Agent read hook" && row.verification.contains("edit")
+}
+
+test "recommend identifies zsh path interference without exposing the shell input or diagnosing other shells" {
+    let doc = std.json.Doc.parse(r#"{"command":["/bin/zsh","-lc","cd hidden; for path in secret; do private; done"],"cwd":"/tmp","exit_code":1,"aggregated_output":"zsh:1: command not found: private"}"#)?
+    let t = Tracker { line: 5, advising: true }
+    t.data.started = "1970-01-01T00:00:00Z"
+    codex_tool(mut t, doc.root(), "CommandExecution")
+    assert t.data.signals.len() == 1 && t.data.signals[0].rule == "zsh_path"
+    assert codex_check(doc.root()) is .ZshPath
+    assert zsh_path_loop("echo 'done'; for path in secret; do private; done")
+    assert !zsh_path_loop("echo \"quoted; for path in secret; do private; done\"")
+    assert lookup_rule(.ZshPath, "zsh:1: permission denied\nbash:1: tsc: command not found") == "missing_tsc"
+    let r = Advice { source: "codex" }
+    advise(mut r, History { sessions: [t.data] }, Options { source: "codex" })
+    rank_advice(mut r, 5)
+    let row = r.recommendations[0]
+    assert row.decision == "change" && row.action.contains("file_path") && row.verification.contains("command -v")
+    for json in [true, false] {
+        let output = print_advice(r, json)
+        assert !output.contains("hidden") && !output.contains("secret") && !output.contains("private")
+    }
+    for input in [
+        r#"{"command":["bash","-c","for path in secret; do private; done"]}"#,
+        r#"{"command":["zsh","-c","for file_path in secret; do private; done"]}"#,
+        r#"{"command":["zsh","-c","echo 'for path in secret; do private; done'"]}"#,
+        r#"{"command":["zsh","-c","for path in secret"]}"#,
+        r#"{"command":["zsh","-c","echo 'ignored; for path in secret; do private; done'"]}"#,
+    ] {
+        let d = std.json.Doc.parse(input)?
+        assert codex_check(d.root()) is .Other
+    }
+}
+
+test "recommend recognises only literal tsc diagnostics and silent test guards" {
+    assert lookup_rule(.Other, "zsh:1: command not found: tsc\n") == "missing_tsc"
+    assert lookup_rule(.Other, "bash: tsc: command not found") == "missing_tsc"
+    assert lookup_rule(.Other, "zsh:1: command not found: tsc-other") == "missing_command"
+    let doc = std.json.Doc.parse(r#"{"command":["sh","-c","test -s secret && process"],"cwd":"/tmp","exit_code":1,"aggregated_output":""}"#)?
+    let noisy = std.json.Doc.parse(r#"{"command":["sh","-c","test -s secret && process"],"aggregated_output":"error"}"#)?
+    assert codex_check(doc.root(), .Some(2)) is .Other
+    assert codex_check(noisy.root(), .Some(1)) is .Other
+    let t = Tracker { advising: true }
+    for i in 1..5u64 {
+        t.line = i
+        codex_tool(mut t, doc.root(), "CommandExecution")
+    }
+    let r = Advice { source: "codex" }
+    session_advice(mut r, "codex", t.data, 3)
+    rank_advice(mut r, 5)
+    assert r.matched == 1 && r.recommendations[0].rule == "file_probe"
+    assert r.recommendations[0].repeat_calls == 3 && t.data.retries == 3
+    assert !print_advice(r, true).contains("secret")
+}
+
+test "recommend reviews same-day clusters before suggesting a lasting change" {
+    let report = Advice { source: "antigravity", as_of_ms: 86400000i64 }
+    for stamp in ["1970-01-01T01:00:00Z", "1970-01-01T10:00:00Z", "1970-01-01T14:00:00Z"] {
+        let t = Tracker { advising: true, data: Session { started: stamp.clone(), calls: 1 } }
+        shell_issue(mut t, .Other, .Some(127), "zsh:1: command not found: tsc")
+        session_advice(mut report, "antigravity", t.data, 3)
+    }
+    rank_advice(mut report, 5)
+    let row = report.recommendations[0]
+    assert row.rule == "missing_tsc" && row.decision == "review" && row.reason.contains("one day")
+    assert row.impact.is_none() && row.action.contains("package.json")
+}
+
+test "recommend prices only the matching repeat kind and qualifying read sequences" {
+    let t = Tracker { advising: true, measuring: true, runtime_ms: 50 }
+    for i in 1..4u64 {
+        t.line = i
+        codex_command(mut t, "read", "one", false, "12345")
+    }
+    for i in 4..6u64 {
+        t.line = i
+        codex_command(mut t, "read", "two", false, "unrelated")
+    }
+    for i in 6..10u64 {
+        t.line = i
+        codex_command(mut t, "shell", "three", false, "data", .Run)
+    }
+    for i in 10..16u64 {
+        t.line = i
+        t.preview = i == 15
+        codex_command(mut t, "shell", "four", false, "ab")
+    }
+    let report = Advice { source: "codex" }
+    session_advice(mut report, "codex", t.data, 3)
+    rank_advice(mut report, 5)
+    assert report.matched == 3
+    for row in report.recommendations {
+        assert row.impact.is_some()
+        let impact = row.impact ?? Estimate {}
+        if row.rule == "identical_reads" {
+            assert impact.repeats == 2 && impact.bytes == 10 && impact.estimated_tokens == 3
+        } else if row.rule == "github_checks" {
+            assert impact.github == 3 && impact.repeats == 3 && impact.runtime_ms == 150
+        } else {
+            assert row.rule == "unchanged_shell" && row.repeat_calls == 5
+            assert impact.repeats == 4 && impact.bytes == 8 && impact.github == 0
+        }
+    }
+}

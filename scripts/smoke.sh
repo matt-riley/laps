@@ -115,6 +115,9 @@ HOME="$fixture" "$exe" recommend --source all --with-archive --repeat-limit 2 --
   .source == "all" and (.coverage | length) == 6 and .partial == false and
   .matched == 1 and .recommendations[0].rule == "identical_reads" and
   .recommendations[0].sessions == 4 and .recommendations[0].count == 8 and
+  .recommendations[0].repeat_calls == 4 and .recent_days == 30 and
+  .recommendations[0].impact.repeats == 4 and .recommendations[0].impact.estimated_tokens > 0 and
+  (.recommendations[0] | [.owner, .action, .decision, .reason, .verification] | all(type == "string" and length > 0)) and
   (tostring | test("private|secret|hidden") | not)'
 "$exe" recommend --source opencode --top-level --repeat-limit 2 --json | jq -e '
   .recommendations[0].sources[0].example.first == 1 and .recommendations[0].sources[0].example.last == 2'
@@ -143,6 +146,8 @@ cat > "$COPILOT_HOME/session-state/missing/events.jsonl" <<'JSONL'
 JSONL
 "$exe" recommend --source copilot --project demo --json | jq -e '
   .recommendations[0].rule == "workspace_id" and .recommendations[0].count == 3 and
+  .recommendations[0].decision == "review" and .recommendations[0].undated_sessions == 1 and
+  .recommendations[0].impact == null and
   (tostring | test("private|secret|hidden") | not)'
 echo 'bad record' >> "$COPILOT_HOME/session-state/missing/events.jsonl"
 status=0
