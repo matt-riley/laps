@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.5](https://github.com/matt-riley/laps/compare/v0.1.4...v0.1.5) (2026-12-26)
+
+
+### Features
+
+* profile GitHub Copilot CLI sessions and interleaved subagents ([4970e5b](https://github.com/matt-riley/laps/commit/4970e5b0d0874baec80289f7d7fdfa4028d4367c))
+
 ## [0.1.4](https://github.com/matt-riley/laps/compare/v0.1.3...v0.1.4) (2026-12-26)
 
 
