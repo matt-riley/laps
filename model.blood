@@ -32,12 +32,14 @@ priv struct Event {
 
 @derive(std.Json)
 priv struct Session {
+    subagent: bool = false, has_requests: bool = false, codex: CodexStats = CodexStats {},
     id: str = "", project: str = "", started: str = "",
     results: u64 = 0, wrappers: u64 = 0, opaque: u64 = 0,
     incomplete: u64 = 0, unfinished: u64 = 0, missing_args: u64 = 0,
     nested: u64 = 0, calls: u64 = 0, errors: u64 = 0,
     reads: u64 = 0, rereads: u64 = 0, comparable: u64 = 0, identical: u64 = 0,
     failed_bash: u64 = 0, retries: u64 = 0,
+    same_pair: Sequence = Sequence {},
     first_failure: u64 = 0, first_retry: u64 = 0,
     invalid: u64 = 0, branches: u64 = 0,
     sequences: Vec<Sequence> = [],
@@ -52,6 +54,7 @@ priv struct Seen { line: u64, content: str }
 priv struct Tracker {
     data: Session = Session {},
     detail: bool = false, line: u64 = 0, time_ms: i64 = -1,
+    recent: Vec<Command> = [],
     previous_key: str = "", chain: Sequence = Sequence {}, started_ms: i64 = -1,
     run: Run = Run {}, outer: Run = Run {},
     reads: Map<str, Seen> = Map.new(), failed: Map<str, Failure> = Map.new(),
@@ -98,6 +101,7 @@ priv fn boundary(mut t: Tracker, reason: str) {
     finish(mut t.outer, mut t.data.outer_runs, reason)
     t.reads.clear()
     t.failed.clear()
+    t.recent.clear()
 }
 
 priv fn outer_result(mut t: Tracker, name: str) {
@@ -108,13 +112,13 @@ priv fn outer_result(mut t: Tracker, name: str) {
 
 // Keys only live inside the scanner. Reports contain line numbers, never
 // command lines, arguments, file contents, messages or tool output.
-priv fn observe(mut t: Tracker, name: str, key: str, error: bool, nested: bool, content: str = "") {
+priv fn observe(mut t: Tracker, name: str, key: str, error: bool, nested: bool, content: str = "", shell: bool = false, readonly: bool = false) {
     t.data.calls += 1
     if nested { t.data.nested += 1 }
     if error { t.data.errors += 1 }
     let prior = 0u64
     let action = ""
-    if reader(name) {
+    if reader(name) || readonly {
         extend(mut t.run, t.line)
         if name == "read" && !error {
             t.data.reads += 1
@@ -142,8 +146,8 @@ priv fn observe(mut t: Tracker, name: str, key: str, error: bool, nested: bool, 
     if name == "read" && !error && !key.is_empty() {
         consecutive(mut t, key, action == "same output")
     } else { end_sequence(mut t) }
-    if name == "edit" || name == "write" { t.failed.clear() }
-    if name == "bash" {
+    if name == "edit" || name == "write" { t.failed.clear(); t.recent.clear() }
+    if name == "bash" || shell {
         if error { t.data.failed_bash += 1 }
         if key.is_empty() {
             t.data.missing_args += 1

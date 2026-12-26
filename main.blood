@@ -3,15 +3,17 @@ namespace laps
 priv const VERSION: str = "0.1.0" // x-release-please-version
 
 priv const HELP: str = """
-laps   •   local Pi session profiler
+laps   •   local Pi and Codex session profiler
 
   laps analyse [--top N]
   laps explain SESSION_PREFIX [--top N]
   laps simulate [--read-limit 20,30,40,50]
 
-  --root PATH       Read this directory or JSONL file. Repeat to combine.
-                    Defaults to ~/.pi/agent/sessions.
-  --with-archive    Also scan Proton Drive pi-sessions folders on this Mac.
+  --source pi|codex Use Pi (default) or Codex. Defaults to ~/.pi/agent/sessions
+                    or ~/.codex/sessions. Codex respects CODEX_HOME.
+  --top-level       Exclude Codex subagent threads.
+  --root PATH       Override the default directory or file. Repeat to combine.
+  --with-archive    Include Pi's Proton Drive archive or Codex archived_sessions.
   --since 30d       Sessions starting within N days, or since YYYY-MM-DD UTC.
   --project NAME    Match the session's working directory basename.
   --json            Machine-readable output. Explain includes all events.
@@ -64,6 +66,7 @@ priv fn options(args: Vec<str>, now: i64) -> Options fails { Usage } {
         let flag = args[i]
         i += 1
         if flag == "--with-archive" { o.archive = true; continue }
+        if flag == "--top-level" { o.top_level = true; continue }
         if flag == "--json" { o.json = true; continue }
         if i >= args.len() || args[i].is_empty() || args[i].starts_with("--") {
             fail Usage { message: "Unknown option or missing value for ${label(flag)}" }
@@ -71,6 +74,10 @@ priv fn options(args: Vec<str>, now: i64) -> Options fails { Usage } {
         let v = args[i]
         i += 1
         match flag {
+            "--source" => {
+                if v != "pi" && v != "codex" { fail Usage { message: "Choose --source pi or --source codex" } }
+                o.source = v.clone()
+            }
             "--root" => o.roots.push(v.clone()),
             "--project" => o.project = v.clone(),
             "--since" => o.cutoff = since(v, now)?,
@@ -92,10 +99,20 @@ priv fn options(args: Vec<str>, now: i64) -> Options fails { Usage } {
             _ => fail Usage { message: "Unknown option ${label(flag)}" },
         }
     }
+    if o.top_level && o.source != "codex" { fail Usage { message: "Use --top-level with --source codex" } }
     move o
 }
 
-priv fn resolve_roots(mut opts: Options, home: str) needs { std.sys.Fs } fails { Usage } {
+priv fn resolve_roots(mut opts: Options, home: str, codex_home: str = "") needs { std.sys.Fs } fails { Usage } {
+    if opts.source == "codex" {
+        if home.is_empty() && codex_home.is_empty() && (opts.roots.is_empty() || opts.archive) {
+            fail Usage { message: "HOME and CODEX_HOME unavailable. Specify --root" }
+        }
+        let base = if codex_home.is_empty() { std.path.join(home, ".codex") } else { codex_home.clone() }
+        if opts.roots.is_empty() { opts.roots.push(std.path.join(base, "sessions")) }
+        if opts.archive { opts.roots.push(std.path.join(base, "archived_sessions")) }
+        return
+    }
     if home.is_empty() && (opts.roots.is_empty() || opts.archive) {
         fail Usage { message: "HOME unavailable. Specify --root" }
     }
@@ -125,11 +142,12 @@ priv fn run_cli(args: Vec<str>) -> u8
     }
     if args.contains("--version") { std.sys.Stdio.write_out("laps $VERSION\n")?; return 0 }
     let opts = options(args, std.sys.Clock.wall().ns)?
-    resolve_roots(mut opts, std.sys.Env.var("HOME") ?? "")?
+    resolve_roots(mut opts, std.sys.Env.var("HOME") ?? "", std.sys.Env.var("CODEX_HOME") ?? "")?
     let h = scan(opts)
+    let source = if opts.source == "codex" { "Codex" } else { "Pi" }
     if h.sessions.is_empty() {
-        if h.skipped > 0 { fail Usage { message: "No matching sessions. ${h.skipped} paths unreadable or missing a Pi header" } }
-        fail Usage { message: "No matching Pi sessions. Check --root and filters" }
+        if h.skipped > 0 { fail Usage { message: "No matching sessions. ${h.skipped} paths unreadable or missing a $source header" } }
+        fail Usage { message: "No matching $source sessions. Check --root and filters" }
     }
     if opts.command == "explain" && h.sessions.len() > 1 {
         fail Usage { message: "Ambiguous prefix (${h.sessions.len()} sessions). Give more characters" }

@@ -20,7 +20,7 @@ jobs:
       tap-repo: matt-riley/homebrew-tools
       formula-name: laps
       class-name: Laps
-      desc: Profile Pi coding sessions and replay read-only thresholds
+      desc: Profile Pi and Codex sessions and replay read-only thresholds
       homepage: https://github.com/matt-riley/laps
       license: GPL-3.0-only
       binary: laps

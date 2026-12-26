@@ -1,0 +1,228 @@
+namespace laps
+
+@derive(Copy, std.Json)
+priv struct CodexStats {
+    commands: u64 = 0, classified: u64 = 0,
+    repeat_ok: u64 = 0, compared: u64 = 0, unchanged: u64 = 0,
+    inherited: u64 = 0, duplicate_items: u64 = 0, fallback: u64 = 0,
+}
+
+priv struct Command {
+    key: str, output: str, index: u64, line: u64, ok: bool, time_ms: i64,
+    streak: u64, first: u64, started_ms: i64,
+}
+
+priv struct CodexState {
+    items: Set<str> = Set.new(), cwd: str = "",
+    fork: bool = false, start: i64 = -1, turn: str = "", replay: bool = false,
+    direct: Tracker = Tracker {},
+}
+
+// Only use the runtime's parsed command metadata. A pipeline or compound
+// command is a single operation. Every component must be a recognised reader.
+priv fn command_kind(item: std.json.DocNode) -> str {
+    let .Some(parts) = item.get("parsed_cmd") else { return "shell" }
+    if !parts.is_array() || parts.len() == 0 { return "shell" }
+    let only_reads = true
+    let searches = false
+    let it = parts.elems()
+    while it.next(parts) is .Some(part) {
+        match field_text(part, "type") {
+            "read" => (),
+            "search" => searches = true,
+            "list_files" => only_reads = false,
+            _ => return "shell",
+        }
+    }
+    if searches { "grep" } else if only_reads { "read" } else { "ls" }
+}
+
+priv fn command_key(item: std.json.DocNode) -> str {
+    let cwd = field_text(item, "cwd")
+    let .Some(args) = item.get("command") else { return "" }
+    if cwd.is_empty() || !args.is_array() || args.len() == 0 { return "" }
+    let it = args.elems()
+    while it.next(args) is .Some(arg) {
+        if arg.as_str().is_none() { return "" }
+    }
+    "${cwd.len()}/$cwd/${args.encode()}"
+}
+
+// Compare the nearest identical shell invocation in the last ten completed
+// tools. Retain both successful and failed attempts so a failure interrupts
+// a series of successes. Contents and command keys never leave the tracker.
+priv fn codex_command(mut t: Tracker, name: str, key: str, failed: bool, output: str) {
+    t.data.codex.commands += 1
+    if name != "shell" { t.data.codex.classified += 1 }
+    t.data.results += 1
+    let content = if name == "read" { output.clone() } else { "" }
+    observe(mut t, name, key, failed, false, content, true)
+    if key.is_empty() { t.recent.clear(); return }
+    while !t.recent.is_empty() && t.data.calls - t.recent[0].index > 10 {
+        let _ = t.recent.try_remove(0)
+    }
+    let streak = 1u64
+    let first = t.line
+    let started = t.time_ms
+    let i = t.recent.len()
+    while !failed && i > 0 {
+        i -= 1
+        let prev = t.recent[i]
+        if prev.key != key { continue }
+        if !prev.ok { break }
+        t.data.codex.repeat_ok += 1
+        let action = "rerun"
+        if !prev.output.is_empty() && !output.is_empty() {
+            t.data.codex.compared += 1
+            if prev.output == output {
+                t.data.codex.unchanged += 1
+                action = "same output"
+                // Preserve one example even for interleaved polling, but
+                // extend the sequence only for adjacent identical results.
+                let adjacent = prev.index + 1 == t.data.calls
+                if adjacent {
+                    first = prev.first
+                    started = prev.started_ms
+                    streak = prev.streak + 1
+                }
+                if t.data.same_pair.first == 0 || streak > t.data.same_pair.count || (adjacent && t.data.same_pair.batches > t.data.same_pair.count) {
+                    let begin = if adjacent { started } else { prev.time_ms }
+                    let span = if begin >= 0 && t.time_ms >= begin { t.time_ms - begin } else { -1i64 }
+                    t.data.same_pair = Sequence {
+                        first: if adjacent { first } else { prev.line }, last: t.line,
+                        count: if adjacent { streak } else { 2u64 }, batches: if adjacent { streak } else { t.data.calls - prev.index + 1 },
+                        identical: if adjacent { streak - 1 } else { 1u64 }, elapsed_ms: span,
+                    }
+                }
+            } else { action = "changed output" }
+        }
+        if t.detail && t.data.events[t.data.events.len() - 1].action.is_empty() {
+            let last = t.data.events.len() - 1
+            t.data.events[last].previous_line = prev.line
+            t.data.events[last].action = move action
+        }
+        break
+    }
+    t.recent.push(Command {
+        key: key.clone(), output: output.clone(), index: t.data.calls, line: t.line, ok: !failed,
+        time_ms: t.time_ms, streak, first, started_ms: started,
+    })
+}
+
+priv fn codex_tool(mut t: Tracker, item: std.json.DocNode, kind: str) {
+    let status = field_text(item, "status")
+    let failed = status == "failed" || status == "declined" || status == "cancelled" || status == "canceled"
+    if !status.is_empty() && status != "completed" && !failed {
+        t.data.unfinished += 1
+        boundary(mut t, "unfinished")
+        return
+    }
+    if kind == "CommandExecution" {
+        let exit: Option<i64> = if item.get("exit_code") is .Some(n) { n.as_i64() } else { .None }
+        if status.is_empty() && exit.is_none() { invalid(mut t); return }
+        let error = failed || (exit ?? 0i64) != 0
+        let output = if error { "" } else { field_text(item, "aggregated_output") }
+        codex_command(mut t, command_kind(item), command_key(item), error, output)
+        return
+    }
+    let name = match kind {
+        "McpToolCall" => {
+            let read = if item.get("readOnlyHint") is .Some(h) { h.as_bool() ?? false } else { false }
+            if read { "mcp_read" } else { "mcp" }
+        }
+        "FileChange" => "edit",
+        "ImageView" => "image_view",
+        "WebSearch" => "web_search",
+        "CollabAgentToolCall" => "collaboration",
+        "Extension" => match field_text(item, "kind") {
+            "web.search" => "web_search",
+            "image_gen.generation" => "image_generation",
+            "clock.sleep" => "sleep",
+            _ => "extension",
+        },
+        _ => { boundary(mut t, "unknown"); return }
+    }
+    let read = name == "mcp_read" || name == "image_view" || name == "web_search"
+    t.data.results += 1
+    observe(mut t, name, "", failed, false, "", false, read)
+}
+
+priv fn stamp_ms(obj: std.json.DocNode) -> i64 {
+    if (try std.time.parse_rfc3339(field_text(obj, "timestamp"))) is .Ok(t) {
+        t.ns / 1000000i64
+    } else { -1i64 }
+}
+
+priv fn codex_record(mut p: Parser, obj: std.json.DocNode) {
+    let kind = field_text(obj, "type")
+    if kind == "session_meta" {
+        // Forks can carry a second, inherited header. The first thread id
+        // owns this rollout. session_id can be shared with a parent.
+        if p.header { return }
+        let .Some(meta) = obj.get("payload") else { parser_gap(mut p); return }
+        let id = label(field_text(meta, "id"))
+        if id.is_empty() { parser_gap(mut p); return }
+        p.state.cwd = field_text(meta, "cwd")
+        p.tracker.data.id = move id
+        p.tracker.data.project = label(std.path.file_name(p.state.cwd) ?? "?")
+        p.tracker.data.started = label(field_text(meta, "timestamp"))
+        if p.tracker.data.started.is_empty() { p.tracker.data.started = label(field_text(obj, "timestamp")) }
+        p.tracker.data.subagent = !field_text(meta, "parent_thread_id").is_empty()
+        p.state.fork = !field_text(meta, "forked_from_id").is_empty()
+        if (try std.time.parse_rfc3339(p.tracker.data.started)) is .Ok(stamp) {
+            p.state.start = stamp.ns / 1000000000i64
+        }
+        p.header = true
+        return
+    }
+    if !p.header || kind.is_empty() { parser_gap(mut p); return }
+    if kind == "compacted" { codex_boundary(mut p, "compaction"); return }
+    if kind != "event_msg" && kind != "response_item" { return }
+    let .Some(event) = obj.get("payload") else { parser_gap(mut p); return }
+    let typ = field_text(event, "type")
+    // A fork can replay parent events with the new thread id and fresh
+    // envelope timestamps. The recorded turn start retains its original time.
+    if typ == "task_started" && kind == "event_msg" && p.state.fork {
+        p.state.turn = field_text(event, "turn_id")
+        let start = if event.get("started_at") is .Some(n) { n.as_i64() ?? -1i64 } else { -1i64 }
+        p.state.replay = start >= 0 && start < p.state.start
+    }
+    if kind == "response_item" {
+        if p.state.replay { return }
+        if typ == "custom_tool_call" || typ == "function_call" { p.tracker.data.has_requests = true }
+        if p.tracker.data.calls == 0 { direct_record(mut p, obj, event, typ) }
+        return
+    }
+    if typ == "turn_aborted" || typ == "thread_rolled_back" || typ == "user_message" {
+        codex_boundary(mut p, "turn")
+        return
+    }
+    if typ != "item_completed" { return }
+    let thread = field_text(event, "thread_id")
+    if !thread.is_empty() && thread != p.tracker.data.id { return }
+    let .Some(item) = event.get("item") else { parser_gap(mut p); return }
+    let tool = field_text(item, "type")
+    let turn = field_text(event, "turn_id")
+    let replay = p.state.replay || (p.state.fork && !p.state.turn.is_empty() && !turn.is_empty() && turn != p.state.turn)
+    match tool {
+        "UserMessage" | "ContextCompaction" => { codex_boundary(mut p, "turn"); return }
+        "AgentMessage" | "Reasoning" | "Plan" | "SubAgentActivity" |
+        "EnteredReviewMode" | "ExitedReviewMode" | "FunctionCallOutput" => return,
+        "" => { parser_gap(mut p); return }
+        _ => (),
+    }
+    if replay { p.tracker.data.codex.inherited += 1; return }
+    let id = field_text(item, "id")
+    if !id.is_empty() && !p.state.items.insert("$turn/$tool/$id") {
+        p.tracker.data.codex.duplicate_items += 1
+        return
+    }
+    p.tracker.time_ms = stamp_ms(obj)
+    codex_tool(mut p.tracker, item, tool)
+}
+
+priv fn codex_boundary(mut p: Parser, reason: str) {
+    boundary(mut p.tracker, reason)
+    boundary(mut p.state.direct, reason)
+    p.pending.clear()
+}

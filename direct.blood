@@ -1,0 +1,73 @@
+namespace laps
+
+// Older rollouts can contain direct exec_command results without any tool
+// items. Keep this replay separate and drop it as soon as items take priority.
+// Never inspect arbitrary code in an exec wrapper or infer success from prose.
+priv fn direct_key(event: std.json.DocNode, base: str) -> str {
+    let .Ok(doc) = try std.json.Doc.parse(field_text(event, "arguments")) else { return "" }
+    let args = doc.root()
+    let cmd = field_text(args, "cmd")
+    let cwd = field_text(args, "workdir")
+    if cwd.is_empty() { cwd = base.clone() }
+    if cmd.is_empty() || cwd.is_empty() { return "" }
+    let shell = field_text(args, "shell")
+    let login = if args.get("login") is .Some(n) { n.as_bool() ?? true } else { true }
+    "${cwd.len()}/$cwd/${shell.len()}/$shell/$login/$cmd"
+}
+
+priv fn direct_exit(output: str) -> Option<i64> {
+    if output.starts_with("{") {
+        let .Ok(doc) = try std.json.Doc.parse(output) else { return .None }
+        let .Some(meta) = doc.root().get("metadata") else { return .None }
+        let .Some(code) = meta.get("exit_code") else { return .None }
+        return code.as_i64()
+    }
+    let prefix = "Process exited with code "
+    for line in output.lines() {
+        if line.starts_with(prefix) {
+            let code: Option<i64> = try std.num.parse_i64(line[prefix.len()..line.len()])
+            return code
+        }
+        if !line.starts_with("Chunk ID: ") && !line.starts_with("Wall time: ") { break }
+    }
+    .None
+}
+
+priv fn direct_record(mut p: Parser, obj: std.json.DocNode, event: std.json.DocNode, typ: str) {
+    if typ == "message" && field_text(event, "role") == "user" {
+        codex_boundary(mut p, "turn")
+        return
+    }
+    let id = field_text(event, "call_id")
+    if typ == "function_call" && field_text(event, "name") == "exec_command" && !id.is_empty() {
+        let key = direct_key(event, p.state.cwd)
+        p.pending.insert(move id, Pending { name: "shell", key })
+        return
+    }
+    if typ != "function_call_output" && typ != "custom_tool_call_output" { return }
+    if typ == "function_call_output" && p.pending.remove(id) is .Some(call) {
+        if direct_exit(field_text(event, "output")) is .Some(code) {
+            p.state.direct.detail = p.tracker.detail
+            p.state.direct.line = p.tracker.line
+            p.state.direct.time_ms = stamp_ms(obj)
+            codex_command(mut p.state.direct, "shell", call.key, code != 0, "")
+            return
+        }
+    }
+    boundary(mut p.state.direct, "unknown")
+}
+
+priv fn use_direct(mut p: Parser) {
+    if p.tracker.data.calls > 0 || p.state.direct.data.calls == 0 { return }
+    let t = std.mem.replace(mut p.state.direct, Tracker {})
+    t.data.id = p.tracker.data.id.clone()
+    t.data.started = p.tracker.data.started.clone()
+    t.data.project = p.tracker.data.project.clone()
+    t.data.subagent = p.tracker.data.subagent
+    t.data.invalid = p.tracker.data.invalid
+    t.data.unfinished = p.tracker.data.unfinished
+    t.data.codex.fallback = t.data.calls
+    t.data.has_requests = p.tracker.data.has_requests
+    t.data.codex.inherited = p.tracker.data.codex.inherited
+    p.tracker = move t
+}

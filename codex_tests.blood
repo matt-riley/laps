@@ -1,0 +1,145 @@
+namespace laps
+
+priv fn codex_sample(text: str) -> Session {
+    let p = Parser { codex: true, tracker: Tracker { detail: true } }
+    let doc = std.json.Doc.new()
+    for line in text.lines() { consume(mut p, mut doc, line) }
+    complete(move p)
+}
+
+test "Codex roots honour CODEX_HOME, explicit sources, filters and top-level selection" {
+    provide { std.sys.MemFs } {
+        let opts = options(["--source", "codex", "--with-archive", "--top-level"], 0)?
+        resolve_roots(mut opts, "/home/me", "/data")?
+        assert opts.roots[0] == "/data/sessions" && opts.roots[1] == "/data/archived_sessions"
+        assert !selected(Session { subagent: true }, opts)
+        let other = options(["--source", "codex", "--root", "/tmp/custom"], 0)?
+        resolve_roots(mut other, "/home/me")?
+        assert other.roots.len() == 1 && other.roots[0] == "/tmp/custom"
+        let defaults = options(["--source", "codex"], 0)?
+        resolve_roots(mut defaults, "/home/me")?
+        assert defaults.roots[0] == "/home/me/.codex/sessions"
+        assert (try options(["--source", "bogus"], 0)).is_err()
+        assert (try options(["--top-level"], 0)).is_err()
+    }
+}
+
+test "Codex uses the first thread id and counts completed items once, ignoring wrappers and fork replays" {
+    let s = codex_sample("""
+{"type":"session_meta","payload":{"id":"child","session_id":"parent","parent_thread_id":"parent","forked_from_id":"parent","cwd":"/tmp/demo","timestamp":"2026-01-01T00:00:00Z"}}
+{"type":"session_meta","payload":{"id":"parent","cwd":"/tmp/other"}}
+{"type":"event_msg","payload":{"type":"task_started","turn_id":"old","started_at":100}}
+{"type":"event_msg","payload":{"type":"item_completed","turn_id":"old","item":{"type":"FileChange","id":"inherited"}}}
+{"type":"event_msg","payload":{"type":"task_started","turn_id":"new","started_at":1767225600}}
+{"type":"response_item","payload":{"type":"custom_tool_call","name":"exec","input":"private"}}
+{"type":"event_msg","payload":{"type":"item_completed","thread_id":"parent","item":{"type":"FileChange"}}}
+{"type":"event_msg","payload":{"type":"item_completed","turn_id":"new","item":{"type":"McpToolCall","readOnlyHint":true,"id":"a"}}}
+{"type":"event_msg","payload":{"type":"item_completed","turn_id":"new","item":{"type":"McpToolCall","readOnlyHint":true,"id":"a"}}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"ImageView"}}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"Extension","kind":"web.search"}}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"McpToolCall","status":"failed"}}}
+""")
+    assert s.subagent && s.id == "child" && s.project == "demo"
+    assert s.codex.inherited == 1 && s.codex.duplicate_items == 1
+    assert s.calls == 4 && s.errors == 1 && s.invalid == 0
+    assert s.runs[0].first == 8 && s.runs[0].count == 3 && s.runs[0].next_tool == "mcp"
+}
+
+test "Codex command keys include cwd, compare captured output and stay private" {
+    let s = codex_sample("""
+{"type":"session_meta","payload":{"id":"test"}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","parsed_cmd":[{"type":"read"}],"command":["cat","private"],"cwd":"/secret","exit_code":0,"aggregated_output":"hidden"}}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","parsed_cmd":[{"type":"read"}],"command":["cat","private"],"cwd":"/secret","exit_code":0,"aggregated_output":"hidden"}}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","parsed_cmd":[{"type":"read"}],"command":["cat","private"],"cwd":"/secret","exit_code":0,"aggregated_output":"different"}}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","parsed_cmd":[{"type":"read"}],"command":["cat","private"],"cwd":"/other","exit_code":0,"aggregated_output":"different"}}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","parsed_cmd":[{"type":"search"},{"type":"read"}],"command":["x"],"cwd":"/other","exit_code":0}}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","parsed_cmd":[{"type":"read"},{"type":"unknown"}],"command":["y"],"cwd":"/other","exit_code":0}}}
+""")
+    assert s.calls == 6 && s.runs[0].count == 5 && s.reads == 4
+    assert s.rereads == 2 && s.identical == 1 && s.codex.unchanged == 1
+    assert s.sequences[0].count == 3 && s.events[2].action == "changed output"
+    assert s.events[1].previous_line == 2 && s.events[3].previous_line == 0
+    let h = History { sessions: [move s] }
+    let result = render(h, Options { command: "explain", source: "codex", json: true })
+    assert !result.contains("private") && !result.contains("hidden") && !result.contains("secret")
+    assert simulate(h.sessions, 5).runs == 1
+}
+
+test "Codex shell retries cover reader failures and reset on success, turns, edits and gaps" {
+    let failed = "{\"type\":\"event_msg\",\"payload\":{\"type\":\"item_completed\",\"item\":{\"type\":\"CommandExecution\",\"parsed_cmd\":[{\"type\":\"search\"}],\"command\":[\"x\"],\"cwd\":\"/d\",\"status\":\"failed\",\"exit_code\":1}}}\n"
+    let body = "{\"type\":\"session_meta\",\"payload\":{\"id\":\"a\"}}\n$failed$failed"
+    body.push(failed.replace("failed", "completed").replace("code\":1", "code\":0"))
+    body.push(failed)
+    for kind in ["UserMessage", "FileChange", "ContextCompaction"] {
+        body.push("{\"type\":\"event_msg\",\"payload\":{\"type\":\"item_completed\",\"item\":{\"type\":\"$kind\"}}}\n$failed")
+    }
+    body.push("{broken\n$failed")
+    let s = codex_sample(body)
+    assert s.failed_bash == 7 && s.retries == 1 && s.invalid == 1
+    assert s.first_failure == 2 && s.first_retry == 3
+}
+
+test "direct exec fallback requires a matching id and an explicit exit code, and yields to structured items" {
+    let body = r#"{"type":"session_meta","payload":{"id":"older","cwd":"/tmp"}}
+{"type":"response_item","payload":{"type":"function_call","call_id":"c","name":"exec_command","arguments":"{\"cmd\":\"job\"}"}}
+{"type":"response_item","payload":{"type":"function_call_output","call_id":"wrong","output":"Process exited with code 0"}}
+{"type":"response_item","payload":{"type":"function_call_output","call_id":"c","output":"Chunk ID: x\nWall time: 1 seconds\nProcess exited with code 1\nOutput:\nsecret"}}"#
+    let s = codex_sample(body)
+    assert s.calls == 1 && s.failed_bash == 1 && s.codex.fallback == 1 && s.missing_args == 0
+    assert direct_exit("Process running with session ID 1\nProcess exited with code 0").is_none()
+    body.push("\n{\"type\":\"event_msg\",\"payload\":{\"type\":\"item_completed\",\"item\":{\"type\":\"WebSearch\"}}}")
+    let newer = codex_sample(body)
+    assert newer.calls == 1 && newer.failed_bash == 0 && newer.codex.fallback == 0
+}
+
+test "Codex streams Zstandard windows, accepts a final line, skips corrupt streams and deduplicates plain copies" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/logs")?
+        let data = "{\"type\":\"session_meta\",\"payload\":{\"id\":\"sample\"}}\n{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"text\":\""
+        for i in 0..34000u64 { data.push("0123456789abcdef") }
+        data.push("\"}}\n{\"type\":\"event_msg\",\"payload\":{\"type\":\"item_completed\",\"item\":{\"type\":\"ImageView\"}}}")
+        let packed = std.compress.zstd.compress(data)
+        std.sys.Fs.write_atomic("/logs/a.jsonl.zst", packed)?
+        std.sys.write_text("/logs/b.jsonl", data)?
+        std.sys.Fs.write_atomic("/logs/c.jsonl.zst", packed[0..packed.len() - 1])?
+        let h = scan(Options { source: "codex", roots: ["/logs"] })
+        assert h.files == 3 && h.duplicates == 1 && h.skipped == 1
+        assert h.sessions.len() == 1 && h.sessions[0].runs[0].first == 3
+    }
+}
+
+test "shell reruns use ten completed tools, track adjacent output and reset after edits" {
+    let t = Tracker { line: 1, detail: true }
+    codex_command(mut t, "shell", "x", false, "one")
+    for i in 0..9u64 { observe(mut t, "mcp", "", false, false) }
+    t.line = 12
+    codex_command(mut t, "shell", "x", false, "one")
+    assert t.data.codex.unchanged == 1 && t.data.same_pair.first == 1
+    assert t.data.same_pair.batches == 11
+    for i in 0..2u64 {
+        t.line += 1
+        codex_command(mut t, "shell", "x", false, "one")
+    }
+    assert t.data.same_pair.first == 12 && t.data.same_pair.last == 14
+    assert t.data.same_pair.count == 3 && t.data.same_pair.batches == 3
+    for i in 0..10u64 { observe(mut t, "mcp", "", false, false) }
+    codex_command(mut t, "shell", "x", false, "one")
+    observe(mut t, "edit", "", false, false)
+    codex_command(mut t, "shell", "x", false, "one")
+    codex_command(mut t, "shell", "x", true, "")
+    codex_command(mut t, "shell", "x", false, "one")
+    assert t.data.codex.repeat_ok == 3
+    assert t.data.codex.unchanged == 3
+    assert t.data.reads == 0 && t.data.failed_bash == 1
+}
+
+test "request-only threads expose coverage without executing or inferring wrapper contents" {
+    let s = codex_sample("""
+{"type":"session_meta","payload":{"id":"a"}}
+{"type":"response_item","payload":{"type":"custom_tool_call","name":"exec","input":"secret"}}
+{"type":"response_item","payload":{"type":"custom_tool_call_output","output":"Process exited with code 0"}}
+""")
+    let h = History { sessions: [move s] }
+    assert total(h).request_only == 1 && total(h).calls == 0
+    assert !render(h, Options { source: "codex" }).contains("secret")
+}

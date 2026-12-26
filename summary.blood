@@ -30,6 +30,7 @@ priv fn simulate(sessions: Vec<Session>, limit: u64) -> Threshold {
 
 @derive(std.Json)
 priv struct Totals {
+    subagents: u64 = 0, with_calls: u64 = 0, request_only: u64 = 0, codex: CodexStats = CodexStats {},
     files: u64, skipped: u64, duplicates: u64, filtered: u64, sessions: u64,
     results: u64 = 0, wrappers: u64 = 0, opaque: u64 = 0,
     incomplete: u64 = 0, unfinished: u64 = 0, missing_args: u64 = 0,
@@ -44,6 +45,17 @@ priv fn total(h: History) -> Totals {
         filtered: h.filtered, sessions: h.sessions.len(),
     }
     for s in h.sessions {
+        if s.subagent { t.subagents += 1 }
+        if s.calls > 0 { t.with_calls += 1 }
+        else if s.has_requests { t.request_only += 1 }
+        t.codex.commands += s.codex.commands
+        t.codex.classified += s.codex.classified
+        t.codex.repeat_ok += s.codex.repeat_ok
+        t.codex.compared += s.codex.compared
+        t.codex.unchanged += s.codex.unchanged
+        t.codex.duplicate_items += s.codex.duplicate_items
+        t.codex.inherited += s.codex.inherited
+        t.codex.fallback += s.codex.fallback
         t.results += s.results
         t.wrappers += s.wrappers
         t.opaque += s.opaque
@@ -138,18 +150,38 @@ priv fn retry_hits(sessions: Vec<Session>, top: u64) -> Vec<RetryHit> {
 }
 
 @derive(std.Json)
+priv struct SameHit {
+    id: str, project: str, count: u64, example: Sequence,
+}
+
+priv fn unchanged_hits(sessions: Vec<Session>, top: u64) -> Vec<SameHit> {
+    let rows: Vec<SameHit> = []
+    for s in sessions {
+        if s.codex.unchanged == 0 { continue }
+        rows.push(SameHit {
+            id: s.id.clone(), project: s.project.clone(), count: s.codex.unchanged, example: s.same_pair,
+        })
+    }
+    rows.sort_by { a, b =>
+        if a.count != b.count { b.count.cmp(a.count) } else { a.id.cmp(b.id) }
+    }
+    rows.slice(0, std.num.min(top, rows.len()))
+}
+
+@derive(std.Json)
 priv struct Report {
-    totals: Totals, consecutive: Repetition, thresholds: Vec<Threshold> = [],
+    source: str, totals: Totals, consecutive: Repetition, thresholds: Vec<Threshold> = [],
     longest: Vec<Hit> = [], repeated: Vec<Hit> = [],
-    repeat_failures: Vec<RetryHit> = [],
+    unchanged_shell: Vec<SameHit> = [], repeat_failures: Vec<RetryHit> = [],
     detail: Option<Session> = .None,
 }
 
 priv fn report(h: History, opts: Options) -> Report {
-    let result = Report { totals: total(h), consecutive: repetition(h.sessions, opts.repeat_limit, opts.top) }
+    let result = Report { source: opts.source.clone(), totals: total(h), consecutive: repetition(h.sessions, opts.repeat_limit, opts.top) }
     if opts.command == "simulate" {
         for limit in opts.limits { result.thresholds.push(simulate(h.sessions, limit)) }
     } else {
+        if opts.source == "codex" { result.unchanged_shell = unchanged_hits(h.sessions, opts.top) }
         result.repeat_failures = retry_hits(h.sessions, opts.top)
         result.longest = hits(h.sessions, opts.top, false)
         result.repeated = hits(h.sessions, opts.top, true)
