@@ -40,7 +40,7 @@ priv fn scan_claude(opts: Options) -> History needs { std.sys.Fs } {
     let positions: Map<str, u64> = Map.new()
     for root in opts.roots {
         let files: Vec<str> = []
-        collect(root, false, mut files, mut h.skipped)
+        collect(root, opts.source, mut files, mut h.skipped)
         files.sort()
         for path in files {
             h.files += 1

@@ -1,0 +1,235 @@
+namespace laps
+
+@derive(std.Json)
+priv struct AgyStats {
+    commands: u64 = 0, repeat_ok: u64 = 0, compared: u64 = 0, unchanged: u64 = 0,
+    recoveries: u64 = 0, unknown_exit: u64 = 0, rewritten: u64 = 0,
+    unmatched: u64 = 0, running: u64 = 0, duplicates: u64 = 0, gaps: u64 = 0,
+}
+
+priv struct AgyStep {
+    index: u64, line: u64, kind: str, status: str, time_ms: i64,
+    calls: Vec<Pending> = [], result: bool = false, content: str = "",
+    code: Option<i64> = .None, truncated: bool = false,
+}
+
+priv struct AgyState {
+    active: bool = false, next: u64 = 0,
+    queued: Map<u64, AgyStep> = Map.new(),
+    expected: Map<u64, Pending> = Map.new(), children: Set<str> = Set.new(),
+}
+
+// Never expose custom MCP names, user-defined tool names or arguments.
+priv fn agy_name(name: str) -> str {
+    match name {
+        "read_file" | "view_file" => "read",
+        "list_dir" => "ls",
+        "find_by_name" => "find",
+        "grep_search" => "grep",
+        "edit_file" | "replace_file_content" | "multi_replace_file_content" => "edit",
+        "write_file" | "write_to_file" => "write",
+        "run_command" | "read_board" | "swarm_wait" | "swarm" | "invoke_subagent" |
+        "manage_subagents" | "manage_task" | "update_steps" | "update_focus" |
+        "send_message" | "post_message" | "search_web" | "read_url_content" |
+        "read_resource" | "command_status" | "schedule" | "ask_question" |
+        "generate_image" | "webview_browser" => name.clone(),
+        _ => if name.starts_with("mcp_") || name == "call_mcp_tool" { "mcp" } else { "other" },
+    }
+}
+
+priv fn agy_key(call: std.json.DocNode, name: str) -> str {
+    let .Some(args) = call.get("args") else { return "" }
+    if name == "run_command" {
+        let cmd = field_text(args, "CommandLine")
+        if cmd.is_empty() { return "" }
+        let cwd = field_text(args, "Cwd")
+        let daemon = flag_value(args, "IsDaemon")
+        return "${cwd.len()}/$cwd/$daemon/$cmd"
+    }
+    if name != "read" { return "" }
+    let tool = field_text(call, "name")
+    let path = field_text(args, if tool == "view_file" { "AbsolutePath" } else { "Path" })
+    if path.is_empty() { return "" }
+    let key = tool.clone()
+    for field in ["StartLine", "EndLine", "ByteOffset", "ContentOffset", "ByteLimit", "ContentLimit"] {
+        let value = range_field(args, field)
+        if value.is_empty() { return "" }
+        key.push("/$value")
+    }
+    "$key/$path"
+}
+
+// Legacy CLI results have a tool type. Modern GENERIC steps are identified
+// solely by their position after the planner's ordered list of tool calls.
+priv fn agy_matches(kind: str, name: str) -> bool {
+    match kind {
+        "GENERIC" => true,
+        "RUN_COMMAND" => name == "run_command",
+        "VIEW_FILE" => name == "read",
+        "LIST_DIRECTORY" => name == "ls",
+        "GREP_SEARCH" => name == "grep",
+        "FIND" => name == "find",
+        "CODE_ACTION" => name == "edit" || name == "write",
+        "INVOKE_SUBAGENT" => name == "invoke_subagent",
+        "SEARCH_WEB" => name == "search_web",
+        "ASK_QUESTION" => name == "ask_question",
+        _ => false,
+    }
+}
+
+priv fn agy_boundary(mut p: Parser, reason: str) {
+    p.tracker.data.unfinished += p.agy.expected.len()
+    p.agy.expected.clear()
+    reset_failures(mut p)
+    boundary(mut p.tracker, reason)
+}
+
+priv fn agy_result(mut p: Parser, step: AgyStep, call: Pending) {
+    if !agy_matches(step.kind, call.name) {
+        p.tracker.data.antigravity.unmatched += 1
+        p.tracker.data.unfinished += 1
+        agy_boundary(mut p, "mismatch")
+        return
+    }
+    if step.status != "DONE" && step.status != "ERROR" {
+        if step.status == "RUNNING" { p.tracker.data.antigravity.running += 1 }
+        p.tracker.data.unfinished += 1
+        reset_failures(mut p)
+        boundary(mut p.tracker, "unfinished")
+        return
+    }
+    p.tracker.time_ms = step.time_ms
+    let error = step.status == "ERROR"
+    if call.name == "run_command" {
+        agy_shell(mut p, call, step.content, step.code, error, step.truncated)
+        return
+    }
+    reset_failures(mut p)
+    if call.name == "invoke_subagent" && !error {
+        // Older children can begin with USER_INPUT. Their parent records a
+        // sequence of JSON descriptors in the invocation result.
+        for line in step.content.lines() {
+            let value = line.trim()
+            if !value.starts_with("\"conversationId\":") { continue }
+            let parts = value.split("\"")
+            if parts.len() >= 5 && !parts[3].is_empty() { p.agy.children.insert(label(parts[3])) }
+        }
+    }
+    let read = call.name == "read_board" || call.name == "search_web" || call.name == "read_url_content"
+        || call.name == "read_resource" || call.name == "command_status"
+    let key = call.key.clone()
+    let output = ""
+    if call.name == "read" && !error {
+        let body = agy_body(step.content, false)
+        if body.rewritten { key = "" }
+        if !step.truncated { output = move body.output }
+    }
+    p.tracker.data.results += 1
+    observe(mut p.tracker, call.name, key, error, false, output, false, read)
+}
+
+priv fn agy_replay(mut p: Parser, move step: AgyStep) {
+    let saved = p.tracker.line
+    p.tracker.line = step.line
+    defer p.tracker.line = saved
+    if step.index != p.agy.next {
+        p.tracker.data.antigravity.gaps += 1
+        // Missing siblings must not hide the known later results of a batch.
+        reset_failures(mut p)
+        boundary(mut p.tracker, "gap")
+    }
+    p.agy.next = step.index + 1
+    if step.kind == "PLANNER_RESPONSE" {
+        if !p.agy.expected.is_empty() { agy_boundary(mut p, "unfinished") }
+        let index = step.index
+        for call in move step.calls {
+            index += 1
+            p.agy.expected.insert(index, move call)
+            p.tracker.data.has_requests = true
+        }
+    } else if step.kind == "USER_INPUT" || step.kind == "CHECKPOINT" || step.kind == "ERROR_MESSAGE" {
+        agy_boundary(mut p, "turn")
+    } else if step.result {
+        let .Some(call) = p.agy.expected.remove(step.index) else {
+            p.tracker.data.antigravity.unmatched += 1
+            agy_boundary(mut p, "unmatched")
+            return
+        }
+        agy_result(mut p, step, call)
+    }
+}
+
+// Some writers append results before the planner step. Buffer a bounded
+// window across holes and preserve original line numbers for explain.
+priv fn agy_drain(mut p: Parser, flush: bool) {
+    while !p.agy.queued.is_empty() {
+        let index = p.agy.next
+        if !p.agy.queued.contains(index) {
+            if !flush && p.agy.queued.len() <= 16 { break }
+            index = std.u64.MAX
+            for n in p.agy.queued.keys_view() { index = std.num.min(index, n) }
+        }
+        let .Some(step) = p.agy.queued.remove(index) else { break }
+        agy_replay(mut p, move step)
+    }
+}
+
+priv fn agy_flush(mut p: Parser) {
+    agy_drain(mut p, true)
+    agy_boundary(mut p, "end")
+}
+
+priv fn agy_truncated(obj: std.json.DocNode, field: str) -> bool {
+    let .Some(fields) = obj.get("truncated_fields") else { return false }
+    if !fields.is_array() { return true }
+    let it = fields.elems()
+    while it.next(fields) is .Some(item) {
+        if (item.as_str() ?? "") == field { return true }
+    }
+    false
+}
+
+priv fn agy_record(mut p: Parser, obj: std.json.DocNode) {
+    let kind = field_text(obj, "type")
+    let status = field_text(obj, "status")
+    let .Some(field) = obj.get("step_index") else { parser_gap(mut p); return }
+    let .Some(index) = field.as_u64() else { parser_gap(mut p); return }
+    if index > std.i64.MAX.to_u64() || kind.is_empty() || status.is_empty() { parser_gap(mut p); return }
+    if index < p.agy.next || p.agy.queued.contains(index) {
+        p.tracker.data.antigravity.duplicates += 1
+        return
+    }
+    let stamp = field_text(obj, "created_at")
+    let time_ms = if (try std.time.parse_rfc3339(stamp)) is .Ok(t) { t.ns / 1000000i64 } else { -1i64 }
+    if !p.header || index == 0 {
+        p.header = true
+        if time_ms >= 0 { p.tracker.data.started = label(stamp) }
+        if index == 0 && kind == "SYSTEM_MESSAGE" && field_text(obj, "content").contains("[Message] timestamp=") {
+            p.tracker.data.subagent = true
+        }
+    }
+    let step = AgyStep { index, line: p.tracker.line, kind: kind.clone(), status, time_ms }
+    if kind == "PLANNER_RESPONSE" && obj.get("tool_calls") is .Some(calls) {
+        if !calls.is_array() { parser_gap(mut p); return }
+        let truncated = agy_truncated(obj, "tool_calls")
+        let it = calls.elems()
+        while it.next(calls) is .Some(call) {
+            let raw = field_text(call, "name")
+            if raw.is_empty() { parser_gap(mut p); return }
+            let name = agy_name(raw)
+            let key = if truncated { "" } else { agy_key(call, name) }
+            if !truncated && p.tracker.data.project.is_empty() && name == "run_command" && call.get("args") is .Some(args) {
+                let cwd = field_text(args, "Cwd")
+                if !cwd.is_empty() { p.tracker.data.project = label(std.path.file_name(cwd) ?? "?") }
+            }
+            step.calls.push(Pending { name, key, request: "$index" })
+        }
+    } else if kind != "PLANNER_RESPONSE" && field_text(obj, "source") == "MODEL" {
+        step.result = true
+        step.truncated = agy_truncated(obj, "content")
+        step.content = field_text(obj, "content")
+        if obj.get("exit_code") is .Some(code) { step.code = code.as_i64() }
+    }
+    p.agy.queued.insert(index, move step)
+    agy_drain(mut p, false)
+}

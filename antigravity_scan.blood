@@ -1,0 +1,56 @@
+namespace laps
+
+priv fn agy_id(path: str) -> str {
+    let filename = std.path.file_name(path) ?? ""
+    let dir = std.path.parent(path) ?? ""
+    if filename == "transcript_full.jsonl" || filename == "transcript.jsonl" {
+        if dir.ends_with(".system_generated/logs") {
+            let system = std.path.parent(dir) ?? ""
+            return label(std.path.file_name(std.path.parent(system) ?? "") ?? "")
+        }
+        return label(std.path.file_name(dir) ?? "")
+    }
+    if filename.ends_with(".jsonl") { return label(filename[0..filename.len() - 6]) }
+    label(filename)
+}
+
+priv fn scan_antigravity(opts: Options) -> History needs { std.sys.Fs } {
+    let h = History {}
+    let children: Set<str> = Set.new()
+    let sessions: Vec<Session> = []
+    for root in opts.roots {
+        let files: Vec<str> = []
+        collect(root, opts.source, mut files, mut h.skipped)
+        files.sort()
+        let full: Set<str> = Set.new()
+        for path in files {
+            if path.ends_with("/transcript_full.jsonl") { let _ = full.insert(std.path.parent(path) ?? "") }
+        }
+        for path in files {
+            if path.ends_with("/transcript.jsonl") && full.contains(std.path.parent(path) ?? "") { continue }
+            h.files += 1
+            let id = agy_id(path)
+            if id.is_empty() { h.skipped += 1; continue }
+            if h.ids.contains(id) { h.duplicates += 1; continue }
+            let parser = Parser {
+                agy: AgyState { active: true },
+                tracker: Tracker { detail: opts.command == "explain" && id.starts_with(opts.prefix) },
+            }
+            let .Ok(p) = try parse_file(path, opts, move parser) else { h.skipped += 1; continue }
+            if !p.header { h.skipped += 1; continue }
+            agy_flush(mut p)
+            for child in p.agy.children.items_view() { let _ = children.insert(child.clone()) }
+            let _ = h.ids.insert(id.clone())
+            p.tracker.data.id = move id
+            if p.tracker.data.project.is_empty() { p.tracker.data.project = "?" }
+            sessions.push(move p.tracker.data)
+        }
+    }
+    // Parent descriptors can live in a different root. Resolve ownership
+    // before filtering so explain and --top-level see the same history.
+    for s in move sessions {
+        if children.contains(s.id) { s.subagent = true }
+        if selected(s, opts) { h.sessions.push(move s) } else { h.filtered += 1 }
+    }
+    move h
+}

@@ -1,5 +1,35 @@
 namespace laps
 
+@derive(Copy, std.Json)
+priv struct FailureRun {
+    count: u64 = 0, first: u64 = 0, last: u64 = 0, requests: u64 = 0, elapsed_ms: i64 = -1,
+}
+
+priv fn reset_failures(mut p: Parser) {
+    p.failures = FailureRun {}
+    p.requests.clear()
+}
+
+// One assistant message can launch several commands before any result is
+// visible. Count originating messages separately from consecutive errors.
+priv fn shell_failure(mut p: Parser, request: str) {
+    if p.failures.count == 0 {
+        p.failures.first = p.tracker.line
+        p.start_ms = p.tracker.time_ms
+    }
+    p.failures.count += 1
+    p.failures.last = p.tracker.line
+    if !request.is_empty() && p.requests.insert(request.clone()) {
+        p.failures.requests += 1
+    }
+    p.failures.elapsed_ms = if p.start_ms >= 0 && p.tracker.time_ms >= p.start_ms {
+        p.tracker.time_ms - p.start_ms
+    } else { -1i64 }
+    if p.failures.count > p.tracker.data.bash_streak.count {
+        p.tracker.data.bash_streak = p.failures
+    }
+}
+
 priv struct Command {
     key: str, output: str, index: u64, line: u64, ok: bool, time_ms: i64,
     streak: u64, first: u64, started_ms: i64,

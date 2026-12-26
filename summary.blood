@@ -30,6 +30,7 @@ priv fn simulate(sessions: Vec<Session>, limit: u64) -> Threshold {
 
 @derive(std.Json)
 priv struct Totals {
+    antigravity: AgyStats = AgyStats {},
     claude: ClaudeStats = ClaudeStats {},
     subagents: u64 = 0, with_calls: u64 = 0, request_only: u64 = 0, codex: CodexStats = CodexStats {},
     files: u64, skipped: u64, duplicates: u64, filtered: u64, sessions: u64,
@@ -49,6 +50,17 @@ priv fn total(h: History) -> Totals {
         if s.subagent { t.subagents += 1 }
         if s.calls > 0 { t.with_calls += 1 }
         else if s.has_requests { t.request_only += 1 }
+        t.antigravity.commands += s.antigravity.commands
+        t.antigravity.repeat_ok += s.antigravity.repeat_ok
+        t.antigravity.compared += s.antigravity.compared
+        t.antigravity.unchanged += s.antigravity.unchanged
+        t.antigravity.recoveries += s.antigravity.recoveries
+        t.antigravity.unknown_exit += s.antigravity.unknown_exit
+        t.antigravity.rewritten += s.antigravity.rewritten
+        t.antigravity.unmatched += s.antigravity.unmatched
+        t.antigravity.running += s.antigravity.running
+        t.antigravity.duplicates += s.antigravity.duplicates
+        t.antigravity.gaps += s.antigravity.gaps
         t.claude.recoveries += s.claude.recoveries
         t.claude.commands += s.claude.commands
         t.claude.repeat_ok += s.claude.repeat_ok
@@ -166,7 +178,7 @@ priv struct SameHit {
 priv fn unchanged_hits(sessions: Vec<Session>, top: u64) -> Vec<SameHit> {
     let rows: Vec<SameHit> = []
     for s in sessions {
-        let count = s.codex.unchanged + s.claude.unchanged
+        let count = s.codex.unchanged + s.claude.unchanged + s.antigravity.unchanged
         if count == 0 { continue }
         rows.push(SameHit {
             id: s.id.clone(), project: s.project.clone(), count, example: s.same_pair,
@@ -208,7 +220,7 @@ priv fn report(h: History, opts: Options) -> Report {
         for limit in opts.limits { result.thresholds.push(simulate(h.sessions, limit)) }
     } else {
         if opts.source != "pi" { result.unchanged_shell = unchanged_hits(h.sessions, opts.top) }
-        if opts.source == "claude" { result.failure_streaks = failure_hits(h.sessions, opts.top) }
+        if opts.source == "claude" || opts.source == "antigravity" { result.failure_streaks = failure_hits(h.sessions, opts.top) }
         result.repeat_failures = retry_hits(h.sessions, opts.top)
         result.longest = hits(h.sessions, opts.top, false)
         result.repeated = hits(h.sessions, opts.top, true)

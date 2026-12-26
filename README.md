@@ -1,6 +1,6 @@
 # laps
 
-Explore Pi, Codex and Claude Code tool use on your machine. Find repeated file reads,
+Explore Pi, Codex, Claude Code and Antigravity tool use on your machine. Find repeated file reads,
 shell retries and unchanged command results, then replay read-only
 thresholds against the same history.
 Written in Blood using only its standard library.
@@ -29,6 +29,9 @@ laps explain SESSION_ID_PREFIX --source codex --with-archive
 laps analyse --source claude
 laps simulate --source claude --top-level --read-limit 5,10,20,40
 laps explain SESSION_ID_PREFIX --source claude
+laps analyse --source antigravity
+laps simulate --source agy --top-level --read-limit 10,20,30,40
+laps explain SESSION_ID_PREFIX --source agy
 ```
 
 Start with `analyse`, then copy a session prefix from a ranking into
@@ -66,8 +69,15 @@ under the project tree are included unless you use `--top-level`. To add a
 separate archive, give both paths with `--root`. The `--with-archive`
 shortcut applies only to Pi and Codex.
 
+Use `--source antigravity` (alias `agy`) to combine local desktop and CLI
+transcripts from `~/.gemini/antigravity/brain` and
+`~/.gemini/antigravity-cli/brain`. Only installed roots are included.
+To scan one, use `--root` with that directory or a single transcript file.
+The scanner leaves conversation databases, history indexes and other
+artifacts alone. Conversations without a transcript are outside the report.
+
 - Directories are scanned recursively for the selected format. Symlink entries
-  are skipped. Pi and Codex select the first matching copy of each session
+  are skipped. Pi, Codex and Antigravity select the first matching copy of each session
   in root order then sorted path order. Filter by the working directory's final component
   with `--project`. Labels use printable ASCII, limited to 120 bytes.
 - `--since` uses the session **start**, with rolling 24-hour days or midnight
@@ -78,7 +88,7 @@ shortcut applies only to Pi and Codex.
 - Each file is read in 256 KiB windows up to its size at open. Zstandard
   streams are limited to 8 GiB of output per file and a 16 MiB window.
   Corrupt compressed inputs are skipped. Oversized records above 32 MiB
-  for Pi and Claude Code or 64 MiB for Codex break runs. So do malformed
+  for Pi, Claude Code and Antigravity or 64 MiB for Codex break runs. So do malformed
   JSON records and detected Pi parent jumps. A valid final record needs no newline.
   Append-order replay includes work on abandoned branches. Independent forked
   sessions with different IDs can contain shared history.
@@ -86,6 +96,40 @@ shortcut applies only to Pi and Codex.
   or invalid records, or a write error. Exit 2 means invalid arguments,
   missing or ambiguous selection, or no matching sessions. Coverage counters
   disclose gaps in the recorded telemetry even on success.
+
+## How Antigravity is counted
+
+- Each conversation directory supplies its ID. Laps prefers
+  `.system_generated/logs/transcript_full.jsonl` and uses `transcript.jsonl`
+  when the full version is absent. It skips chunk copies. The shorter
+  format can omit part of a request or result.
+- Planner calls match the following numbered model steps in array order.
+  A buffer of 16 steps handles results logged before their planner.
+  Replays use step order and retain physical line numbers and `created_at`
+  times. Duplicate step numbers use the first record. A missing step
+  breaks comparisons. Each matched DONE or ERROR result is one batch.
+  RUNNING steps count as unfinished, including background launches.
+- `--top-level` excludes conversations opened with a system message
+  carrying a sender and older child IDs listed by `invoke_subagent`.
+  Scan the parents as well as the children to recognise older agents.
+  `--project` uses the basename of the first explicit command `Cwd`.
+  This can be a subdirectory. A question mark means no directory was recorded.
+- Read-only streaks include file reads, directory listings, file and web
+  searches, URL and resource reads, board reads and command status.
+  Rereads match the same read tool, literal path, line range and offsets.
+  Commands, edits, messages and waits end a read-only streak. A user turn
+  or checkpoint also clears recent command history.
+- Shell outcomes use ERROR, a structured `exit_code` or a recognised
+  command result header. An unknown exit counts as a completed call and
+  breaks comparisons. Nonzero exits can indicate pending checks or other
+  expected states. Repeat matching uses the command, directory (when
+  present) and daemon flag within ten completed tools. Laps excludes
+  hook-rewritten commands from matching and ignores timestamp wrappers
+  and known truncated previews when comparing output.
+- `totals.antigravity` reports unmatched results, step gaps, duplicate
+  steps, running calls, hook rewrites, unknown exits and shell retries.
+  The failure ranking counts distinct planner messages as well as errors
+  so a batch of parallel failures is visible.
 
 ## How Claude Code is counted
 
@@ -202,7 +246,7 @@ mise exec -- blood build --release -o laps
 The normal suite includes the property test. Blood requires its VM to
 generate Tape inputs, so the native release pass excludes that tag.
 Tests use synthetic events and in-memory files. They run without Pi,
-Codex or Claude Code installed.
+Codex, Claude Code or Antigravity installed.
 
 
 ## Licence

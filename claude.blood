@@ -6,13 +6,7 @@ priv struct ClaudeStats {
     recoveries: u64 = 0, duplicates: u64 = 0, inherited: u64 = 0, unmatched: u64 = 0,
 }
 
-@derive(Copy, std.Json)
-priv struct FailureRun {
-    count: u64 = 0, first: u64 = 0, last: u64 = 0, requests: u64 = 0, elapsed_ms: i64 = -1,
-}
-
 priv struct ClaudeState {
-    failures: FailureRun = FailureRun {}, start_ms: i64 = -1, requests: Set<str> = Set.new(),
     active: bool = false, catalog: bool = false,
     owner: str = "", agent: str = "", cwd: str = "",
     ids: Vec<str> = [], seen: Set<str> = Set.new(), excluded: Set<str> = Set.new(),
@@ -25,32 +19,7 @@ priv fn flag_value(obj: std.json.DocNode, key: str) -> bool {
 priv fn claude_clear(mut p: Parser) {
     p.tracker.data.unfinished += p.pending.len()
     p.pending.clear()
-    claude_reset_failures(mut p)
-}
-
-priv fn claude_reset_failures(mut p: Parser) {
-    p.claude.failures = FailureRun {}
-    p.claude.requests.clear()
-}
-
-// One assistant message can launch several commands before any result is
-// visible. Count originating messages separately from consecutive errors.
-priv fn claude_failure(mut p: Parser, request: str) {
-    if p.claude.failures.count == 0 {
-        p.claude.failures.first = p.tracker.line
-        p.claude.start_ms = p.tracker.time_ms
-    }
-    p.claude.failures.count += 1
-    p.claude.failures.last = p.tracker.line
-    if !request.is_empty() && p.claude.requests.insert(request.clone()) {
-        p.claude.failures.requests += 1
-    }
-    p.claude.failures.elapsed_ms = if p.claude.start_ms >= 0 && p.tracker.time_ms >= p.claude.start_ms {
-        p.tracker.time_ms - p.claude.start_ms
-    } else { -1i64 }
-    if p.claude.failures.count > p.tracker.data.bash_streak.count {
-        p.tracker.data.bash_streak = p.claude.failures
-    }
+    reset_failures(mut p)
 }
 
 // A fork may start with records copied from a different session. Index the
@@ -142,19 +111,19 @@ priv fn claude_result(mut p: Parser, block: std.json.DocNode) {
     let pending = p.pending.remove(id)
     if p.claude.excluded.contains(id) {
         p.tracker.data.claude.inherited += 1
-        claude_reset_failures(mut p)
+        reset_failures(mut p)
         boundary(mut p.tracker, "inherited")
         return
     }
     let .Some(call) = pending else {
         p.tracker.data.claude.unmatched += 1
-        claude_reset_failures(mut p)
+        reset_failures(mut p)
         boundary(mut p.tracker, "unmatched")
         return
     }
     let error = flag_value(block, "is_error")
-    if error && call.name == "bash" { claude_failure(mut p, call.request) }
-    else { claude_reset_failures(mut p) }
+    if error && call.name == "bash" { shell_failure(mut p, call.request) }
+    else { reset_failures(mut p) }
     let content = if !error && !call.background && (call.name == "bash" || call.name == "read") {
         claude_content(block, call.name == "bash")
     } else { "" }
@@ -224,7 +193,7 @@ priv fn claude_record(mut p: Parser, obj: std.json.DocNode) {
     // User-role messages also deliver tools, including parallel results.
     // Only an actual user turn should reset the comparison window.
     if kind == "user" && !foreign && !result && (!flag_value(obj, "isMeta") || flag_value(obj, "isCompactSummary")) {
-        claude_reset_failures(mut p)
+        reset_failures(mut p)
         boundary(mut p.tracker, "turn")
     }
 }

@@ -38,3 +38,17 @@ export CLAUDE_CONFIG_DIR="$fixture/claude"
 "$exe" analyse --source claude --json | jq -e '.source == "claude" and .totals.calls == 2 and .totals.identical == 1'
 "$exe" simulate --source claude --read-limit 2 --json | jq -e '.thresholds[0].runs == 1 and .thresholds[0].one_batch == 1'
 "$exe" explain example --source claude --json | jq -e '.detail.events[1].previous_line == 3 and (tostring | test("private|hidden") | not)'
+
+agy="$fixture/.gemini/antigravity-cli/brain/demo/.system_generated/logs"
+mkdir -p "$agy/chunks/transcript_full"
+cat > "$agy/transcript_full.jsonl" <<'JSONL'
+{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-01-01T00:00:00Z"}
+{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"read_file","args":{"Path":"hidden"}},{"name":"read_file","args":{"Path":"hidden"}}]}
+{"step_index":2,"source":"MODEL","type":"GENERIC","status":"DONE","content":"private"}
+{"step_index":3,"source":"MODEL","type":"GENERIC","status":"DONE","content":"private"}
+JSONL
+cp "$agy/transcript_full.jsonl" "$agy/transcript.jsonl"
+cp "$agy/transcript_full.jsonl" "$agy/chunks/transcript_full/00000000.jsonl"
+HOME="$fixture" "$exe" analyse --source antigravity --json | jq -e '.source == "antigravity" and .totals.files == 1 and .totals.calls == 2'
+HOME="$fixture" "$exe" simulate --source agy --top-level --read-limit 2 --json | jq -e '.thresholds[0].with_rereads == 1'
+HOME="$fixture" "$exe" explain demo --source agy --json | jq -e '.detail.events[1].previous_line == 3 and (tostring | test("private|hidden") | not)'

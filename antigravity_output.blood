@@ -1,0 +1,105 @@
+namespace laps
+
+// The desktop and CLI transcripts use different wrappers, sometimes nested.
+// Only inspect the result header. Text printed by a command can itself look
+// like an exit-code line, and a pre-tool hook can change the requested argv.
+priv struct AgyBody {
+    code: Option<i64> = .None, output: str = "", rewritten: bool = false,
+}
+
+priv fn agy_exit(line: str) -> Option<i64> {
+    if line == "The command completed successfully." { return .Some(0) }
+    for prefix in ["Command exited with code ", "The command exited with code ", "The command failed with exit code: "] {
+        if !line.starts_with(prefix) { continue }
+        let end = if line.ends_with(".") { line.len() - 1 } else { line.len() }
+        let code: Option<i64> = try std.num.parse_i64(line[prefix.len()..end])
+        return code
+    }
+    .None
+}
+
+priv fn agy_body(text: str, shell: bool) -> AgyBody {
+    let body = AgyBody {}
+    let pos = 0u64
+    let truncated = false
+    let completed = false
+    for i in 0..12u64 {
+        if pos >= text.len() { return move body }
+        let end = text.find_from("\n", pos) ?? text.len()
+        let line = text[pos..end].trim()
+        let next = std.num.min(end + 1, text.len())
+        if line.starts_with("Created At: ") && !completed {
+            completed = true
+        } else if line.starts_with("Completed At: ") && completed {
+            completed = false
+        } else if line.starts_with("A pre-tool hook changed the arguments of this tool call") {
+            body.rewritten = true
+        } else if line.starts_with("The tool's output was truncated") {
+            truncated = true
+        } else if truncated && line == "Here is a preview with the middle of the output truncated:" {
+            pos = next
+            continue
+        } else if !shell {
+            if !truncated { body.output = text[pos..text.len()].clone() }
+            return move body
+        } else if !line.is_empty() {
+            body.code = agy_exit(line)
+            if body.code.is_none() && pos == 0 && !line.starts_with("Created At:") { body.output = text.clone() }
+            if truncated || body.code.is_none() { return move body }
+            // Keep only an actual output payload, excluding empty-result notices.
+            for j in 0..3u64 {
+                if next >= text.len() { break }
+                let stop = text.find_from("\n", next) ?? text.len()
+                let marker = text[next..stop].trim()
+                next = std.num.min(stop + 1, text.len())
+                if marker.is_empty() { continue }
+                if marker == "Output:" || marker == "Command output:" || marker == "Stdout:" {
+                    let output = text[next..text.len()]
+                    if !output.trim().is_empty() && !output.trim().starts_with("<truncated ") {
+                        body.output = output.clone()
+                    }
+                }
+                break
+            }
+            return move body
+        }
+        pos = next
+    }
+    move body
+}
+
+priv fn agy_shell(mut p: Parser, call: Pending, text: str, code: Option<i64>, error: bool, truncated: bool) {
+    p.tracker.data.antigravity.commands += 1
+    let body = agy_body(text, true)
+    if truncated { body.output = "" }
+    let exit = if code.is_some() { code } else { body.code }
+    if !error && exit.is_none() {
+        // DONE means the tool finished. It does not establish a zero exit.
+        p.tracker.data.antigravity.unknown_exit += 1
+        reset_failures(mut p)
+        boundary(mut p.tracker, "unknown exit")
+        p.tracker.data.results += 1
+        observe(mut p.tracker, "run_command", "", false, false)
+        if p.tracker.detail {
+            let i = p.tracker.data.events.len() - 1
+            p.tracker.data.events[i].status = "unknown"
+        }
+        return
+    }
+    let failed = error || (exit ?? 0) != 0
+    if failed { shell_failure(mut p, call.request) } else { reset_failures(mut p) }
+    let key = if body.rewritten { "" } else { call.key.clone() }
+    if body.rewritten { p.tracker.data.antigravity.rewritten += 1 }
+    let rerun = shell_command(mut p.tracker, "run_command", key, failed, body.output)
+    if rerun.recovered_from > 0 {
+        p.tracker.data.antigravity.recoveries += 1
+        if p.tracker.detail {
+            let i = p.tracker.data.events.len() - 1
+            p.tracker.data.events[i].previous_line = rerun.recovered_from
+            p.tracker.data.events[i].action = "succeeded after error"
+        }
+    }
+    p.tracker.data.antigravity.repeat_ok += rerun.repeat_ok
+    p.tracker.data.antigravity.compared += rerun.compared
+    p.tracker.data.antigravity.unchanged += rerun.unchanged
+}

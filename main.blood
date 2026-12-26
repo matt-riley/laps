@@ -3,16 +3,17 @@ namespace laps
 priv const VERSION: str = "0.1.2" // x-release-please-version
 
 priv const HELP: str = """
-laps   •   local Pi, Codex and Claude Code session profiler
+laps   •   local Pi, Codex, Claude Code and Antigravity session profiler
 
   laps analyse [--top N]
   laps explain SESSION_PREFIX [--top N]
   laps simulate [--read-limit 20,30,40,50]
 
-  --source NAME     pi (default), codex or claude. Claude Code reads
-                    ~/.claude/projects and respects CLAUDE_CONFIG_DIR.
+  --source NAME     pi (default), codex, claude or antigravity (agy).
+                    Antigravity reads ~/.gemini/{antigravity,antigravity-cli}/brain.
+                    Claude reads ~/.claude/projects and respects CLAUDE_CONFIG_DIR.
                     Codex reads ~/.codex/sessions and respects CODEX_HOME.
-  --top-level       Exclude Codex or Claude Code subagent threads.
+  --top-level       Exclude subagent threads for Codex, Claude and Antigravity.
   --root PATH       Override the default directory or file. Repeat to combine.
   --with-archive    Include Pi's Proton Drive archive or Codex archived_sessions.
   --since 30d       Sessions starting within N days, or since YYYY-MM-DD UTC.
@@ -78,8 +79,9 @@ priv fn options(args: Vec<str>, now: i64) -> Options fails { Usage } {
             "--source" => {
                 match v {
                     "claude" | "claude-code" => o.source = "claude",
+                    "antigravity" | "agy" => o.source = "antigravity",
                     "pi" | "codex" => o.source = v.clone(),
-                    _ => fail Usage { message: "Choose --source pi, codex or claude" },
+                    _ => fail Usage { message: "Choose --source pi, codex, claude or antigravity" },
                 }
             }
             "--root" => o.roots.push(v.clone()),
@@ -103,7 +105,10 @@ priv fn options(args: Vec<str>, now: i64) -> Options fails { Usage } {
             _ => fail Usage { message: "Unknown option ${label(flag)}" },
         }
     }
-    if o.top_level && o.source == "pi" { fail Usage { message: "Use --top-level with --source codex or claude" } }
+    if o.top_level && o.source == "pi" { fail Usage { message: "Use --top-level with --source codex, claude or antigravity" } }
+    if o.archive && o.source == "antigravity" {
+        fail Usage { message: "For Antigravity, pass the brain and archive directories as separate --root paths" }
+    }
     if o.archive && o.source == "claude" {
         fail Usage { message: "For Claude Code, pass the projects and archive directories as separate --root paths" }
     }
@@ -111,6 +116,15 @@ priv fn options(args: Vec<str>, now: i64) -> Options fails { Usage } {
 }
 
 priv fn resolve_roots(mut opts: Options, home: str, codex_home: str = "", claude_home: str = "") needs { std.sys.Fs } fails { Usage } {
+    if opts.source == "antigravity" {
+        if !opts.roots.is_empty() { return }
+        if home.is_empty() { fail Usage { message: "HOME unavailable. Specify --root" } }
+        for dir in [".gemini/antigravity/brain", ".gemini/antigravity-cli/brain"] {
+            let path = std.path.join(home, dir)
+            if std.sys.Fs.exists(path) ?? true { opts.roots.push(move path) }
+        }
+        return
+    }
     if opts.source == "claude" {
         if !opts.roots.is_empty() { return }
         if home.is_empty() && claude_home.is_empty() {
