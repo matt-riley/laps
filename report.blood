@@ -1,7 +1,7 @@
 namespace laps
 
 priv fn source_name(name: str) -> str {
-    match name { "antigravity" => "Antigravity", "codex" => "Codex", "claude" => "Claude Code", _ => "Pi" }
+    match name { "opencode" => "OpenCode", "antigravity" => "Antigravity", "codex" => "Codex", "claude" => "Claude Code", _ => "Pi" }
 }
 
 priv fn plural(n: u64, noun: str) -> str {
@@ -12,10 +12,10 @@ priv fn number(mut out: str, n: u64, width: u64) {
     std.text.push_pad_start(mut out, "$n", width, std.text.Char(32))
 }
 
-priv fn print_hits(mut out: str, title: str, rows: Vec<Hit>) {
+priv fn print_hits(mut out: str, title: str, rows: Vec<Hit>, units: str) {
     if rows.is_empty() { return }
     out.push("\n$title\n")
-    out.push("  Calls  Batches  Rereads  Next                Session       Date        Project · lines\n")
+    out.push("  Calls  Batches  Rereads  Next                Session       Date        Project · $units\n")
     for hit in rows {
         let r = hit.run
         number(mut out, r.count, 7)
@@ -63,21 +63,22 @@ priv fn print_simulation(mut out: str, rows: Vec<Threshold>, compact: bool) {
     out.push("Outer only counts runs with Codemode left unexpanded. Columns can overlap.\n")
 }
 
-priv fn print_repetition(mut out: str, stats: Repetition) {
+priv fn print_repetition(mut out: str, stats: Repetition, units: str) {
     out.push("\nSame read ${stats.limit}+ times in a row across multiple batches\n")
     out.push("${plural(stats.runs, "sequence")} in ${plural(stats.sessions, "session")} · ${stats.single_batch} single-batch sequences excluded\n")
     for item in stats.examples {
         let r = item.sequence
         let prefix = item.id[0..std.num.min(item.id.len(), 12u64)]
-        out.push("  ${r.count}×  $prefix  ${item.project} · lines ${r.first}–${r.last}")
+        out.push("  ${r.count}×  $prefix  ${item.project} · $units ${r.first}–${r.last}")
         if r.elapsed_ms >= 0 { out.push(" · ${r.elapsed_ms} ms") }
         if r.identical == r.count - 1 { out.push(" · identical output") }
         out.push("\n")
     }
 }
 
-priv fn timeline(mut out: str, events: Vec<Event>) {
-    out.push("\nTimeline · JSONL line, tool, outcome   (+ nested call)\n")
+priv fn timeline(mut out: str, events: Vec<Event>, unit: str) {
+    let location = if unit == "row" { "session row" } else { "JSONL line" }
+    out.push("\nTimeline · $location, tool, outcome   (+ nested call)\n")
     let i = 0u64
     while i < events.len() {
         let e = events[i]
@@ -89,7 +90,7 @@ priv fn timeline(mut out: str, events: Vec<Event>) {
         let sign = if e.nested { "+" } else { " " }
         out.push("  $sign ${e.tool}  ${e.status}")
         if j - i > 1 { out.push(" × ${j - i}") }
-        if !e.action.is_empty() { out.push("  · ${e.action} (previous line ${e.previous_line})") }
+        if !e.action.is_empty() { out.push("  · ${e.action} (previous $unit ${e.previous_line})") }
         out.push("\n")
         i = j
     }
@@ -102,24 +103,37 @@ priv fn render(h: History, opts: Options) -> str {
     let codex = opts.source == "codex"
     let claude = opts.source == "claude"
     let agy = opts.source == "antigravity"
+    let oc = opts.source == "opencode"
+    let units = if oc { "rows" } else { "lines" }
+    let unit = if oc { "row" } else { "line" }
     let source = source_name(opts.source)
-    let shell = if codex || agy { "shell" } else { "Bash" }
+    let shell = if codex || agy || oc { "shell" } else { "Bash" }
     let out = "laps  /  $source     ${plural(t.sessions, "session")}    ${t.calls} completed calls    ${t.errors} errors\n"
+    if oc && t.sessions == 0 {
+        out.push("No saved sessions in ${plural(t.files, "OpenCode database")}.\n")
+        return move out
+    }
     if r.detail is .Some(s) {
         out.push("${s.id}  ·  ${s.project}  ·  ${s.started}\n")
     }
-    if codex || claude || agy {
+    if codex || claude || agy || oc {
         out.push("${t.subagents} subagents · ${t.with_calls} sessions with recorded tools · ${t.request_only} with requests only\n")
-        if agy { out.push("${t.antigravity.commands} shell results · ${t.antigravity.unknown_exit} with unknown exit status\n") }
+        if oc {
+            out.push("${t.opencode.archived} archived · ${t.opencode.commands} shell results · ${t.opencode.unknown_exit} unknown exits\n")
+        }
+        else if agy { out.push("${t.antigravity.commands} shell results · ${t.antigravity.unknown_exit} with unknown exit status\n") }
         else if claude { out.push("${t.claude.commands} Bash results · each ends a read-only streak\n") }
         else { out.push("${t.codex.commands} shell commands · ${t.codex.classified} classified as read-only by Codex\n") }
     } else {
         out.push("${t.results} Pi results, including ${t.wrappers} Codemode wrappers with ${t.nested} completed calls\n")
     }
     if opts.command == "simulate" {
-        print_simulation(mut out, r.thresholds, codex || claude || agy)
+        print_simulation(mut out, r.thresholds, codex || claude || agy || oc)
     } else {
-        if agy {
+        if oc {
+            out.push("\n${t.opencode.repeat_ok} successful reruns within 10 calls · ${t.opencode.unchanged} unchanged among ${t.opencode.compared} comparable pairs\n")
+            out.push("${t.opencode.recoveries} successful shell retries after an error (10-call window)\n")
+        } else if agy {
             out.push("\n${t.antigravity.repeat_ok} successful reruns within 10 calls · ${t.antigravity.unchanged} unchanged among ${t.antigravity.compared} comparable pairs\n")
             out.push("${t.antigravity.recoveries} successful shell retries after an error (10-call window)\n")
         } else if claude {
@@ -138,7 +152,7 @@ priv fn render(h: History, opts: Options) -> str {
             for hit in r.failure_streaks {
                 let prefix = hit.id[0..std.num.min(hit.id.len(), 12u64)]
                 let run = hit.run
-                out.push("  ${run.count}×  $prefix  ${hit.project} · lines ${run.first}–${run.last}")
+                out.push("  ${run.count}×  $prefix  ${hit.project} · $units ${run.first}–${run.last}")
                 if run.requests > 0 { out.push(" · ${plural(run.requests, "assistant message")}") }
                 if run.elapsed_ms >= 0 { out.push(" · ${run.elapsed_ms} ms") }
                 out.push("\n")
@@ -149,7 +163,7 @@ priv fn render(h: History, opts: Options) -> str {
             for hit in r.unchanged_shell {
                 let prefix = hit.id[0..std.num.min(hit.id.len(), 12u64)]
                 let ex = hit.example
-                out.push("  ${hit.count}×  $prefix  ${hit.project} · lines ${ex.first}–${ex.last}")
+                out.push("  ${hit.count}×  $prefix  ${hit.project} · $units ${ex.first}–${ex.last}")
                 if ex.batches == ex.count { out.push(" · ${ex.count} in a row") }
                 if ex.elapsed_ms >= 0 { out.push(" · ${ex.elapsed_ms} ms") }
                 out.push("\n")
@@ -159,12 +173,14 @@ priv fn render(h: History, opts: Options) -> str {
             out.push("\nRepeated $shell failures · first matching pair per session\n")
             for pair in r.repeat_failures {
                 let prefix = pair.id[0..std.num.min(pair.id.len(), 12u64)]
-                out.push("  ${pair.count}×  $prefix  ${pair.project} · lines ${pair.previous_line} → ${pair.line}\n")
+                out.push("  ${pair.count}×  $prefix  ${pair.project} · $units ${pair.previous_line} → ${pair.line}\n")
             }
         }
-        print_hits(mut out, "Most repeated reads in one streak", r.repeated)
-        print_hits(mut out, "Longest read-only streaks", r.longest)
-        if agy {
+        print_hits(mut out, "Most repeated reads in one streak", r.repeated, units)
+        print_hits(mut out, "Longest read-only streaks", r.longest, units)
+        if oc {
+            out.push("\nRows are numbered within the session in message and part order. Inline calls share a row.\n")
+        } else if agy {
             out.push("\nA batch is one result step. Project uses the first explicit command directory, if present.\n")
         } else if claude {
             out.push("\nA batch is one result record. Repeats match the same command or file range and working directory.\n")
@@ -173,8 +189,10 @@ priv fn render(h: History, opts: Options) -> str {
         } else { out.push("\nA batch is one Pi result. Repeats match path and range within a streak.\n") }
         if opts.command == "analyse" { out.push("Inspect a session with laps explain ID and the same source flags.\n") }
     }
-    print_repetition(mut out, r.consecutive)
-    if agy {
+    print_repetition(mut out, r.consecutive, units)
+    if oc {
+        out.push("\nCoverage   ${t.opencode.duplicates} duplicate calls · ${t.unfinished} unfinished · ${t.missing_args} missing keys\n")
+    } else if agy {
         out.push("\nCoverage   ${t.antigravity.unmatched} unmatched results · ${t.unfinished} unfinished requests (including ${t.antigravity.running} running)\n")
         out.push("           ${t.antigravity.gaps} step gaps · ${t.antigravity.duplicates} duplicate steps · ${t.missing_args} missing keys (including ${t.antigravity.rewritten} rewritten commands)\n")
     } else if claude {
@@ -187,7 +205,7 @@ priv fn render(h: History, opts: Options) -> str {
         out.push("\nCoverage   ${t.opaque} opaque wrappers · ${t.incomplete} partial · ${t.unfinished} unfinished calls\n")
         out.push("           ${t.missing_args} missing read/bash keys · ${t.branches} branch changes\n")
     }
-    out.push("Input      ${t.files} files · ${t.filtered} filtered · ${t.duplicates} duplicate IDs · ${t.skipped} skipped · ${t.invalid} invalid records\n")
-    if r.detail is .Some(s) { timeline(mut out, s.events) }
+    out.push("Input      ${plural(t.files, "file")} · ${t.filtered} filtered · ${t.duplicates} duplicate IDs · ${t.skipped} skipped · ${t.invalid} invalid records\n")
+    if r.detail is .Some(s) { timeline(mut out, s.events, unit) }
     move out
 }

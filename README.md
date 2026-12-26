@@ -1,9 +1,10 @@
 # laps
 
-Explore Pi, Codex, Claude Code and Antigravity tool use on your machine. Find repeated file reads,
+Explore tool use in Pi, Codex, Claude Code, Antigravity and OpenCode on
+your machine. Find repeated file reads,
 shell retries and unchanged command results, then replay read-only
 thresholds against the same history.
-Written in Blood using only its standard library.
+Written in Blood with a small C binding to the system SQLite library.
 
 ## Install
 
@@ -13,7 +14,9 @@ brew install matt-riley/tools/laps
 
 Download prebuilt archives and SHA-256 checksums from
 [GitHub Releases](https://github.com/matt-riley/laps/releases).
-The standalone executable runs without Blood or mise.
+The executable uses the system SQLite library and runs without Blood,
+mise or the SQLite command-line tool. On Debian and Ubuntu the runtime
+package is `libsqlite3-0`.
 
 ## Run
 
@@ -32,14 +35,17 @@ laps explain SESSION_ID_PREFIX --source claude
 laps analyse --source antigravity
 laps simulate --source agy --top-level --read-limit 10,20,30,40
 laps explain SESSION_ID_PREFIX --source agy
+laps analyse --source opencode --with-archive
+laps simulate --source opencode --top-level --read-limit 10,20,40
+laps explain SESSION_ID_PREFIX --source opencode --with-archive
 ```
 
 Start with `analyse`, then copy a session prefix from a ranking into
 `explain`. Reuse the same source flags. The timeline labels nested calls
 with `+`, groups consecutive identical tool names from one result where
-possible, and gives the earlier JSONL line for repeats. In JSON mode
+possible, and gives the earlier JSONL line or OpenCode row for repeats. In JSON mode
 `detail.events` has one event per completed call with its 1-based source
-line and the enclosing result's Unix time in milliseconds, or -1 if unknown.
+line or row and the enclosing result's Unix time in milliseconds, or -1 if unknown.
 
 ### Sources and privacy
 
@@ -67,7 +73,7 @@ Use `--source claude` (alias `claude-code`) for Claude Code JSONL transcripts
 in `~/.claude/projects`. Laps respects `CLAUDE_CONFIG_DIR`. Subagent logs
 under the project tree are included unless you use `--top-level`. To add a
 separate archive, give both paths with `--root`. The `--with-archive`
-shortcut applies only to Pi and Codex.
+shortcut applies to Pi, Codex and OpenCode.
 
 Use `--source antigravity` (alias `agy`) to combine local desktop and CLI
 transcripts from `~/.gemini/antigravity/brain` and
@@ -76,7 +82,15 @@ To scan one, use `--root` with that directory or a single transcript file.
 The scanner leaves conversation databases, history indexes and other
 artifacts alone. Conversations without a transcript are outside the report.
 
-- Directories are scanned recursively for the selected format. Symlink entries
+Use `--source opencode` for `~/.local/share/opencode/opencode.db`. Laps
+respects `XDG_DATA_HOME` and `OPENCODE_DB`. Relative database names resolve
+under the OpenCode data directory. Pass `--root` with an explicit SQLite
+file or a directory containing `opencode.db`. Repeat it to add a backup
+or a separate channel database. The first matching session ID wins.
+Use `--with-archive` to include archived sessions and `--top-level` to
+exclude sessions with a parent.
+
+- JSONL directories are scanned recursively for the selected format. Symlink entries
   are skipped. Pi, Codex and Antigravity select the first matching copy of each session
   in root order then sorted path order. Filter by the working directory's final component
   with `--project`. Labels use printable ASCII, limited to 120 bytes.
@@ -85,7 +99,7 @@ artifacts alone. Conversations without a transcript are outside the report.
 - Reports expose IDs, dates, project labels, tool names and line numbers.
   Raw prompts, arguments, commands and tool output stay out of reports.
   Keep reports private. Only scan trusted local histories.
-- Each file is read in 256 KiB windows up to its size at open. Zstandard
+- Each JSONL file is read in 256 KiB windows up to its size at open. Zstandard
   streams are limited to 8 GiB of output per file and a 16 MiB window.
   Corrupt compressed inputs are skipped. Oversized records above 32 MiB
   for Pi, Claude Code and Antigravity or 64 MiB for Codex break runs. So do malformed
@@ -96,6 +110,40 @@ artifacts alone. Conversations without a transcript are outside the report.
   or invalid records, or a write error. Exit 2 means invalid arguments,
   missing or ambiguous selection, or no matching sessions. Coverage counters
   disclose gaps in the recorded telemetry even on success.
+
+## How OpenCode is counted
+
+- Laps opens an existing database read-only, holds a read transaction and
+  reads only session, message and part records and schema information.
+  SQLite handles live write-ahead logs. A standalone WAL-mode backup with
+  no sidecars is treated as an immutable snapshot. Use a consistent SQLite
+  backup when copying a live database. An empty, recognised database gives
+  a zero-session report. A missing or unsupported database gives an error.
+- Laps handles the original `session` / `message` / `part` tables, inline
+  `session_message` content and the [newer OpenCode schema](https://github.com/anomalyco/opencode/blob/781a52dfe1eb556a08b02a989c8b2ef2ac5abb1c/packages/core/src/session/sql.ts)
+  with `session_v2` and `session_part`. It prefers the newer session for
+  overlapping IDs, then uses split parts where present. JSON exports and
+  the legacy directory of JSON records are outside this scanner.
+- Row numbers in `explain` and the JSON `line` field start at one for each
+  session. Legacy rows follow message then part creation time with ID
+  tie-breaks. Newer rows use message sequence and part ordinal. A message
+  without separate parts occupies one row, including user messages. Inline
+  calls from one message share that row. The event time is the recorded
+  tool completion time when present.
+- Completed and error tool parts count once per call ID within an assistant
+  message. Unfinished tools, malformed data, compaction, user input and
+  directory changes break comparisons. Readers include read, grep, glob,
+  list, webfetch, websearch and todoread. A reread must match the literal
+  path, offset and limit. Pruned and truncated output is excluded from
+  comparisons. Custom tools are labelled `other`.
+- Both `bash` and `shell` use recorded errors and structured exit metadata.
+  Unknown exits can include background launches. These break comparisons.
+  Repeats require the command, workdir and machine to match within ten
+  completed calls. `totals.opencode` includes recoveries, duplicate calls,
+  archived sessions and unknown exits. The failure ranking counts distinct
+  assistant messages to identify errors launched together.
+- Laps does not load external blob contents. JSON fields above 32 MiB
+  interrupt replay. Separate fork IDs can contain shared history.
 
 ## How Antigravity is counted
 
@@ -230,7 +278,8 @@ read was useful or what an intervention would have changed.
 
 Install [mise](https://mise.jdx.dev/) and the platform prerequisites for
 [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23).
-On Apple Silicon that includes Xcode Command Line Tools. The project pins
+On macOS install Xcode Command Line Tools. On Linux install the SQLite
+development headers and library (e.g. `libsqlite3-dev` on Ubuntu). The project pins
 the compiler through mise's GitHub backend. Blood is pre-alpha.
 
 ```sh
@@ -241,12 +290,14 @@ mise exec -- blood test
 mise exec -- blood test --tag vm --engine vm --seeds 256
 mise exec -- blood test --release --skip-tag vm
 mise exec -- blood build --release -o laps
+bash scripts/smoke.sh
 ```
 
 The normal suite includes the property test. Blood requires its VM to
 generate Tape inputs, so the native release pass excludes that tag.
-Tests use synthetic events and in-memory files. They run without Pi,
-Codex, Claude Code or Antigravity installed.
+Tests use synthetic events and in-memory files. The smoke tests use jq
+and Python 3 with SQLite to create a temporary database. All tests run
+without any of the profiled agents installed.
 
 
 ## Licence

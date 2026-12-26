@@ -1,0 +1,163 @@
+namespace laps
+
+extern service LocalSqlite {
+    fn open(path: [u8]) -> u64 = "laps_sqlite_open"
+    fn close(db: u64) = "laps_sqlite_close"
+    fn prepare(db: u64, sql: [u8], id: [u8]) -> u64 = "laps_sqlite_prepare"
+    fn finish(stmt: u64) = "laps_sqlite_finish"
+    fn next(stmt: u64) -> i32 = "laps_sqlite_next"
+    fn text(stmt: u64, col: i32, mut buf: [u8]) -> i64 = "laps_sqlite_text"
+}
+
+@derive(Copy)
+priv struct DbError {}
+
+priv fn oc_query(db: u64, sql: str, id: str = "") -> u64 needs { LocalSqlite } fails { DbError } {
+    let stmt = LocalSqlite.prepare(db, sql, id)
+    if stmt == 0 { fail DbError {} }
+    stmt
+}
+
+priv fn oc_next(stmt: u64) -> bool needs { LocalSqlite } fails { DbError } {
+    let status = LocalSqlite.next(stmt)
+    if status < 0 { fail DbError {} }
+    status == 1
+}
+
+priv fn oc_column(stmt: u64, col: i32) -> str needs { LocalSqlite } fails { DbError } {
+    let empty: Vec<u8> = []
+    let len = LocalSqlite.text(stmt, col, mut empty)
+    if len < 0 { fail DbError {} }
+    if len == 0 { return "" }
+    let buf = Vec.filled(len.to_u64(), 0u8)
+    if LocalSqlite.text(stmt, col, mut buf) != len { fail DbError {} }
+    let .Ok(value) = try std.text.from_utf8(buf) else { fail DbError {} }
+    move value
+}
+
+// Keep three generations separate. Older builds use message/part. Transitional
+// builds embed content in session_message. Newer builds move assistant parts
+// to session_part and may retain both generations during migration.
+priv const OC_LEGACY: str = """
+SELECT m.id, '', m.data, p.data
+FROM message m LEFT JOIN part p ON p.message_id=m.id AND p.session_id=m.session_id
+WHERE m.session_id=?1 ORDER BY m.time_created,m.id,p.time_created,p.id
+"""
+priv const OC_INLINE: str = """
+SELECT m.id,m.type,CASE WHEN m.type='assistant' THEN m.data END,NULL
+FROM session_message m WHERE m.session_id=?1 ORDER BY m.seq
+"""
+priv const OC_SPLIT: str = """
+SELECT m.id,m.type,CASE WHEN p.ordinal IS NULL AND m.type='assistant' THEN m.data END,p.data
+FROM session_message m LEFT JOIN session_part p ON p.message_id=m.id AND p.session_id=m.session_id
+WHERE m.session_id=?1 ORDER BY m.seq,p.ordinal
+"""
+
+priv fn oc_rows(db: u64, query: str, id: str, mut p: Parser) needs { LocalSqlite } fails { DbError } {
+    let stmt = oc_query(db, query, id)?
+    defer LocalSqlite.finish(stmt)
+    let last = ""
+    let role = ""
+    let doc = std.json.Doc.new()
+    while oc_next(stmt)? {
+        p.tracker.line += 1
+        let message = oc_column(stmt, 0)?
+        if message.is_empty() { oc_gap(mut p); continue }
+        if message != last {
+            last = message.clone()
+            p.oc_seen.clear()
+            if query == OC_LEGACY {
+                let data = oc_column(stmt, 2) ?? ""
+                role = ""
+                if (try std.json.Doc.parse_bytes_into(mut doc, data)).is_ok() {
+                    role = field_text(doc.root(), "role")
+                }
+            } else { role = oc_column(stmt, 1)? }
+            if role.is_empty() { oc_gap(mut p); continue }
+            if role == "user" || role == "compaction" || role == "shell" { oc_boundary(mut p, "turn") }
+        }
+        if role != "assistant" { continue }
+        let .Ok(part) = try oc_column(stmt, 3) else { oc_gap(mut p); continue }
+        if !part.is_empty() {
+            if (try std.json.Doc.parse_bytes_into(mut doc, part)).is_err() { oc_gap(mut p); continue }
+            oc_part(mut p, doc.root(), message)
+        } else if query != OC_LEGACY {
+            let data = oc_column(stmt, 2) ?? ""
+            if (try std.json.Doc.parse_bytes_into(mut doc, data)).is_err() { oc_gap(mut p); continue }
+            oc_inline(mut p, doc.root(), message)
+        }
+    }
+}
+
+priv fn oc_sessions(db: u64, table: str, tables: Set<str>, mut h: History, opts: Options)
+    needs { LocalSqlite } fails { DbError } {
+    let classic = table == "session" && tables.contains("message") && tables.contains("part")
+    let modern = tables.contains("session_message")
+    if !classic && !modern { fail DbError {} }
+    let query = if tables.contains("session_part") { OC_SPLIT } else { OC_INLINE }
+    // Only internal constants supply table names. Bind all IDs as values.
+    let columns = oc_query(db, "SELECT name FROM pragma_table_info('$table')")?
+    defer LocalSqlite.finish(columns)
+    let archived = "NULL"
+    while oc_next(columns)? {
+        if oc_column(columns, 0)? == "time_archived" { archived = "time_archived" }
+    }
+    let stmt = oc_query(db, "SELECT id,parent_id,directory,time_created,$archived FROM $table ORDER BY time_created,id")?
+    defer LocalSqlite.finish(stmt)
+    while oc_next(stmt)? {
+        let id = oc_column(stmt, 0)?
+        if id.is_empty() || id.len() > 120 || label(id) != id { fail DbError {} }
+        if !h.ids.insert(id.clone()) { h.duplicates += 1; continue }
+        let session = Session { id: label(id) }
+        session.subagent = !oc_column(stmt, 1)?.is_empty()
+        session.project = label(std.path.file_name(oc_column(stmt, 2)?) ?? "?")
+        let created = std.num.parse_i64(oc_column(stmt, 3)?) ?? -1i64
+        if created >= 0 && created <= 9223372036854i64 {
+            session.started = std.time.format_rfc3339(std.time.Timestamp { ns: created * 1000000i64 })
+        }
+        if !oc_column(stmt, 4)?.is_empty() { session.opencode.archived = 1 }
+        if (!opts.archive && session.opencode.archived > 0) || !selected(session, opts) {
+            h.filtered += 1
+            continue
+        }
+        let p = Parser { tracker: Tracker { data: move session, detail: opts.command == "explain" } }
+        if classic { oc_rows(db, OC_LEGACY, id, mut p)? }
+        if p.tracker.line == 0 && modern { oc_rows(db, query, id, mut p)? }
+        h.sessions.push(complete(move p))
+    }
+}
+
+priv fn oc_database(path: str, opts: Options) -> History needs { LocalSqlite } fails { DbError } {
+    let db = LocalSqlite.open(path)
+    if db == 0 { fail DbError {} }
+    defer LocalSqlite.close(db)
+    let stmt = oc_query(db, "SELECT name FROM sqlite_master WHERE type='table'")?
+    defer LocalSqlite.finish(stmt)
+    let tables: Set<str> = Set.new()
+    while oc_next(stmt)? { let _ = tables.insert(oc_column(stmt, 0)?) }
+    if !tables.contains("session") && !tables.contains("session_v2") { fail DbError {} }
+    let h = History {}
+    for table in ["session_v2", "session"] {
+        if tables.contains(table) { oc_sessions(db, table, tables, mut h, opts)? }
+    }
+    move h
+}
+
+priv fn scan_opencode(opts: Options) -> History needs { std.sys.Fs, LocalSqlite } {
+    let h = History {}
+    for root in opts.roots {
+        h.files += 1
+        let .Ok(meta) = try std.sys.Fs.lstat(root) else { h.skipped += 1; continue }
+        let path = if meta.kind == .Dir { std.path.join(root, "opencode.db") } else { root.clone() }
+        let .Ok(stat) = try std.sys.Fs.lstat(path) else { h.skipped += 1; continue }
+        if stat.kind != .File { h.skipped += 1; continue }
+        let .Ok(part) = try oc_database(path, opts) else { h.skipped += 1; continue }
+        h.filtered += part.filtered
+        h.duplicates += part.duplicates
+        for s in move part.sessions {
+            if !h.ids.insert(s.id.clone()) { h.duplicates += 1; continue }
+            h.sessions.push(move s)
+        }
+    }
+    move h
+}

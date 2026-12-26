@@ -1,0 +1,162 @@
+namespace laps
+
+@derive(Copy, std.Json)
+priv struct OpenCodeStats {
+    commands: u64 = 0, repeat_ok: u64 = 0, compared: u64 = 0, unchanged: u64 = 0,
+    recoveries: u64 = 0, duplicates: u64 = 0, unknown_exit: u64 = 0, archived: u64 = 0,
+}
+
+priv fn oc_boundary(mut p: Parser, reason: str) {
+    reset_failures(mut p)
+    boundary(mut p.tracker, reason)
+}
+
+priv fn oc_gap(mut p: Parser) {
+    p.tracker.data.invalid += 1
+    oc_boundary(mut p, "gap")
+}
+
+priv fn oc_name(raw: str) -> str {
+    match raw {
+        "bash" | "shell" => "shell",
+        "read" | "grep" | "webfetch" | "websearch" | "skill" | "question" |
+        "task" | "subagent" | "todowrite" | "todoread" | "cd" | "write" => raw.clone(),
+        "glob" => "find",
+        "list" => "ls",
+        "edit" | "multiedit" | "patch" | "apply_patch" => "edit",
+        _ => "other",
+    }
+}
+
+priv fn oc_key(input: std.json.DocNode, name: str) -> str {
+    if name == "shell" {
+        let cmd = field_text(input, "command")
+        if cmd.is_empty() { return "" }
+        let dir = field_text(input, "workdir")
+        let machine = field_text(input, "machine")
+        return "${dir.len()}/$dir/${machine.len()}/$machine/$cmd"
+    }
+    if name != "read" { return "" }
+    let path = field_text(input, "filePath")
+    if path.is_empty() { path = field_text(input, "path") }
+    let offset = range_field(input, "offset")
+    let limit = range_field(input, "limit")
+    if path.is_empty() || offset.is_empty() || limit.is_empty() { return "" }
+    "$offset/$limit/$path"
+}
+
+priv fn oc_number(node: std.json.DocNode, key: str) -> Option<i64> {
+    let .Some(value) = node.get(key) else { return .None }
+    value.as_i64()
+}
+
+priv fn oc_time(part: std.json.DocNode, state: std.json.DocNode) -> i64 {
+    if state.get("time") is .Some(t) { return oc_number(t, "end") ?? -1i64 }
+    if part.get("time") is .Some(t) { return oc_number(t, "completed") ?? -1i64 }
+    -1i64
+}
+
+// Keep comparisons within the tracker and skip pruned, truncated, external
+// or placeholder content. Never infer success from text printed by a tool.
+priv fn oc_output(part: std.json.DocNode, state: std.json.DocNode) -> str {
+    if state.get("time") is .Some(t) && t.get("compacted").is_some() { return "" }
+    if part.get("time") is .Some(t) && t.get("pruned").is_some() { return "" }
+    if state.get("metadata") is .Some(m) && flag_value(m, "truncated") { return "" }
+    let value = field_text(state, "output")
+    if !value.is_empty() { return move value }
+    let .Some(content) = state.get("content") else { return "" }
+    if !content.is_array() || content.len() == 0 { return "" }
+    let it = content.elems()
+    while it.next(content) is .Some(block) {
+        let text = field_text(block, "text")
+        if field_text(block, "type") != "text" || text.is_empty() || text == "(no output, exit code 0)"
+            || text == "(no output)" || text == "Shell command output is no longer available." { return "" }
+    }
+    content.encode()
+}
+
+priv fn oc_exit(state: std.json.DocNode) -> Option<i64> {
+    for field in ["metadata", "structured", "result"] {
+        let .Some(m) = state.get(field) else { continue }
+        if flag_value(m, "timeout") || flag_value(m, "killed") || !field_text(m, "signal").is_empty() { return .Some(-1) }
+        if oc_number(m, "exit") is .Some(code) { return .Some(code) }
+        if oc_number(m, "exitCode") is .Some(code) { return .Some(code) }
+    }
+    .None
+}
+
+priv fn oc_shell(mut p: Parser, state: std.json.DocNode, message: str, key: str, error: bool, output: str) {
+    p.tracker.data.opencode.commands += 1
+    let code = oc_exit(state)
+    if !error && code.is_none() {
+        p.tracker.data.opencode.unknown_exit += 1
+        oc_boundary(mut p, "unknown exit")
+        p.tracker.data.results += 1
+        observe(mut p.tracker, "shell", "", false, false)
+        if p.tracker.detail {
+            let last = p.tracker.data.events.len() - 1
+            p.tracker.data.events[last].status = "unknown"
+        }
+        return
+    }
+    let failed = error || (code ?? 0) != 0
+    if failed { shell_failure(mut p, message) } else { reset_failures(mut p) }
+    let rerun = shell_command(mut p.tracker, "shell", key, failed, output)
+    if rerun.recovered_from > 0 {
+        p.tracker.data.opencode.recoveries += 1
+        if p.tracker.detail {
+            let i = p.tracker.data.events.len() - 1
+            p.tracker.data.events[i].previous_line = rerun.recovered_from
+            p.tracker.data.events[i].action = "succeeded after error"
+        }
+    }
+    p.tracker.data.opencode.repeat_ok += rerun.repeat_ok
+    p.tracker.data.opencode.compared += rerun.compared
+    p.tracker.data.opencode.unchanged += rerun.unchanged
+}
+
+priv fn oc_part(mut p: Parser, part: std.json.DocNode, message: str) {
+    let kind = field_text(part, "type")
+    if kind.is_empty() { oc_gap(mut p); return }
+    if kind == "compaction" { oc_boundary(mut p, "compaction"); return }
+    if kind != "tool" { return }
+    let .Some(state) = part.get("state") else { oc_gap(mut p); return }
+    let raw = field_text(part, "tool")
+    if raw.is_empty() { raw = field_text(part, "name") }
+    if raw.is_empty() { oc_gap(mut p); return }
+    p.tracker.data.has_requests = true
+    let status = field_text(state, "status")
+    if status == "pending" || status == "streaming" || status == "running" {
+        p.tracker.data.unfinished += 1
+        oc_boundary(mut p, "unfinished")
+        return
+    }
+    if status != "completed" && status != "error" { oc_gap(mut p); return }
+    let id = field_text(part, "callID")
+    if id.is_empty() { id = field_text(part, "id") }
+    if !id.is_empty() && !p.oc_seen.insert(move id) {
+        p.tracker.data.opencode.duplicates += 1
+        return
+    }
+    let name = oc_name(raw)
+    let key = if state.get("input") is .Some(args) { oc_key(args, name) } else { "" }
+    let error = status == "error"
+    let output = if !error && (name == "read" || name == "shell") { oc_output(part, state) } else { "" }
+    p.tracker.time_ms = oc_time(part, state)
+    if name == "shell" {
+        oc_shell(mut p, state, message, key, error, output)
+        return
+    }
+    if name == "cd" { oc_boundary(mut p, "cd") }
+    reset_failures(mut p)
+    let readonly = name == "webfetch" || name == "websearch" || name == "todoread"
+    p.tracker.data.results += 1
+    observe(mut p.tracker, name, key, error, false, output, false, readonly)
+}
+
+priv fn oc_inline(mut p: Parser, data: std.json.DocNode, message: str) {
+    let .Some(content) = data.get("content") else { oc_gap(mut p); return }
+    if !content.is_array() { oc_gap(mut p); return }
+    let it = content.elems()
+    while it.next(content) is .Some(part) { oc_part(mut p, part, message) }
+}

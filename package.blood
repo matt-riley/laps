@@ -2,4 +2,8 @@ Package {
     name: "laps"
     version: "0.1.3" // x-release-please-version
     entry: "laps.main"
+    ffi: Ffi {
+        symbols: ["laps_sqlite_*"]
+        common: Link { c_sources: ["sqlite.c"], libs: ["sqlite3"] }
+    }
 }

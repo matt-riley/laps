@@ -23,6 +23,7 @@ priv fn label(value: str) -> str {
 
 priv struct Pending { name: str, key: str, request: str = "", background: bool = false }
 priv struct Parser {
+    oc_seen: Set<str> = Set.new(),
     failures: FailureRun = FailureRun {}, start_ms: i64 = -1, requests: Set<str> = Set.new(),
     agy: AgyState = AgyState {},
     claude: ClaudeState = ClaudeState {},

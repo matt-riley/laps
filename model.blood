@@ -32,6 +32,7 @@ priv struct Event {
 
 @derive(std.Json)
 priv struct Session {
+    opencode: OpenCodeStats = OpenCodeStats {},
     antigravity: AgyStats = AgyStats {},
     claude: ClaudeStats = ClaudeStats {},
     subagent: bool = false, has_requests: bool = false, codex: CodexStats = CodexStats {},

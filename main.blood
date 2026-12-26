@@ -3,19 +3,21 @@ namespace laps
 priv const VERSION: str = "0.1.3" // x-release-please-version
 
 priv const HELP: str = """
-laps   •   local Pi, Codex, Claude Code and Antigravity session profiler
+laps   •   local Pi, Codex, Claude Code, Antigravity and OpenCode profiler
 
   laps analyse [--top N]
   laps explain SESSION_PREFIX [--top N]
   laps simulate [--read-limit 20,30,40,50]
 
-  --source NAME     pi (default), codex, claude or antigravity (agy).
+  --source NAME     pi (default), codex, claude, antigravity (agy) or opencode.
+                    OpenCode reads ~/.local/share/opencode/opencode.db
+                    and respects XDG_DATA_HOME and OPENCODE_DB.
                     Antigravity reads ~/.gemini/{antigravity,antigravity-cli}/brain.
                     Claude reads ~/.claude/projects and respects CLAUDE_CONFIG_DIR.
                     Codex reads ~/.codex/sessions and respects CODEX_HOME.
-  --top-level       Exclude subagent threads for Codex, Claude and Antigravity.
+  --top-level       Exclude subagent threads for all sources except Pi.
   --root PATH       Override the default directory or file. Repeat to combine.
-  --with-archive    Include Pi's Proton Drive archive or Codex archived_sessions.
+  --with-archive    Include archived Pi, Codex or OpenCode sessions.
   --since 30d       Sessions starting within N days, or since YYYY-MM-DD UTC.
   --project NAME    Match the session's working directory basename.
   --json            Machine-readable output. Explain includes all events.
@@ -80,8 +82,8 @@ priv fn options(args: Vec<str>, now: i64) -> Options fails { Usage } {
                 match v {
                     "claude" | "claude-code" => o.source = "claude",
                     "antigravity" | "agy" => o.source = "antigravity",
-                    "pi" | "codex" => o.source = v.clone(),
-                    _ => fail Usage { message: "Choose --source pi, codex, claude or antigravity" },
+                    "pi" | "codex" | "opencode" => o.source = v.clone(),
+                    _ => fail Usage { message: "Choose --source pi, codex, claude, antigravity or opencode" },
                 }
             }
             "--root" => o.roots.push(v.clone()),
@@ -115,7 +117,20 @@ priv fn options(args: Vec<str>, now: i64) -> Options fails { Usage } {
     move o
 }
 
-priv fn resolve_roots(mut opts: Options, home: str, codex_home: str = "", claude_home: str = "") needs { std.sys.Fs } fails { Usage } {
+priv struct OpenCodeEnv { xdg: str = "", db: str = "" }
+
+priv fn resolve_roots(mut opts: Options, home: str, codex_home: str = "", claude_home: str = "",
+    env: OpenCodeEnv = OpenCodeEnv {}) needs { std.sys.Fs } fails { Usage } {
+    if opts.source == "opencode" {
+        if !opts.roots.is_empty() { return }
+        if env.db == ":memory:" { fail Usage { message: "An in-memory OpenCode database has no history file. Specify --root" } }
+        if env.db.starts_with("/") { opts.roots.push(env.db.clone()); return }
+        if home.is_empty() && env.xdg.is_empty() { fail Usage { message: "HOME and XDG_DATA_HOME unavailable. Specify --root" } }
+        let data = if env.xdg.is_empty() { std.path.join(home, ".local/share") } else { env.xdg.clone() }
+        let filename = if env.db.is_empty() { "opencode.db" } else { env.db.clone() }
+        opts.roots.push(std.path.join(std.path.join(data, "opencode"), filename))
+        return
+    }
     if opts.source == "antigravity" {
         if !opts.roots.is_empty() { return }
         if home.is_empty() { fail Usage { message: "HOME unavailable. Specify --root" } }
@@ -164,7 +179,7 @@ priv fn resolve_roots(mut opts: Options, home: str, codex_home: str = "", claude
 }
 
 priv fn run_cli(args: Vec<str>) -> u8
-    needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Env }
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Env, LocalSqlite }
     fails { Usage, std.sys.IoError } {
     if args.contains("--help") || args.contains("-h") {
         std.sys.Stdio.write_out(HELP)?
@@ -173,10 +188,15 @@ priv fn run_cli(args: Vec<str>) -> u8
     if args.contains("--version") { std.sys.Stdio.write_out("laps $VERSION\n")?; return 0 }
     let opts = options(args, std.sys.Clock.wall().ns)?
     resolve_roots(mut opts, std.sys.Env.var("HOME") ?? "", std.sys.Env.var("CODEX_HOME") ?? "",
-        std.sys.Env.var("CLAUDE_CONFIG_DIR") ?? "")?
-    let h = scan(opts)
+        std.sys.Env.var("CLAUDE_CONFIG_DIR") ?? "", OpenCodeEnv {
+            xdg: std.sys.Env.var("XDG_DATA_HOME") ?? "", db: std.sys.Env.var("OPENCODE_DB") ?? "",
+        })?
+    let oc = opts.source == "opencode"
+    let h = if oc { scan_opencode(opts) } else { scan(opts) }
     let source = source_name(opts.source)
-    if h.sessions.is_empty() {
+    let empty_db = oc && h.files > 0 && h.skipped == 0 && h.filtered == 0 && opts.command != "explain"
+    if h.sessions.is_empty() && !empty_db {
+        if oc && h.skipped > 0 { fail Usage { message: "Cannot read an OpenCode SQLite database. Check --root and the schema" } }
         if h.skipped > 0 { fail Usage { message: "No matching sessions. ${h.skipped} paths unreadable or missing a $source header" } }
         fail Usage { message: "No matching $source sessions. Check --root and filters" }
     }
@@ -190,7 +210,7 @@ priv fn run_cli(args: Vec<str>) -> u8
 }
 
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Env } {
-    try { run_cli(std.os.args())? } catch {
+    try { provide { LocalSqlite } { run_cli(std.os.args())? } } catch {
         Usage { message } => { std.sys.Stdio.eprintln("laps: $message. See --help."); 2 }
         std.sys.IoError { .. } => { std.sys.Stdio.eprintln("laps: I/O error"); 1 }
     }

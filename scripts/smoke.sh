@@ -52,3 +52,44 @@ cp "$agy/transcript_full.jsonl" "$agy/chunks/transcript_full/00000000.jsonl"
 HOME="$fixture" "$exe" analyse --source antigravity --json | jq -e '.source == "antigravity" and .totals.files == 1 and .totals.calls == 2'
 HOME="$fixture" "$exe" simulate --source agy --top-level --read-limit 2 --json | jq -e '.thresholds[0].with_rereads == 1'
 HOME="$fixture" "$exe" explain demo --source agy --json | jq -e '.detail.events[1].previous_line == 3 and (tostring | test("private|hidden") | not)'
+
+python3 - "$fixture" <<'PY'
+import json
+import sqlite3
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1]) / "opencode"
+root.mkdir()
+db = sqlite3.connect(root / "opencode.db")
+db.executescript("""
+CREATE TABLE session (id TEXT, parent_id TEXT, directory TEXT, time_created INTEGER, time_archived INTEGER);
+CREATE TABLE message (id TEXT, session_id TEXT, time_created INTEGER, data TEXT);
+CREATE TABLE part (id TEXT, session_id TEXT, message_id TEXT, time_created INTEGER, data TEXT);
+CREATE TABLE session_v2 (id TEXT, parent_id TEXT, directory TEXT, time_created INTEGER, time_archived INTEGER);
+CREATE TABLE session_message (id TEXT, session_id TEXT, type TEXT, seq INTEGER, data TEXT);
+CREATE TABLE session_part (message_id TEXT, session_id TEXT, ordinal INTEGER, data TEXT);
+INSERT INTO session VALUES ('classic',NULL,'/tmp/project',1767225600000,NULL);
+INSERT INTO session_v2 VALUES ('modern','classic','/tmp/project',1767225600001,NULL);
+INSERT INTO session_v2 VALUES ('archived',NULL,'/tmp/project',1767225600002,1767225601234);
+INSERT INTO message VALUES ('one','classic',1,'{"role":"assistant"}');
+INSERT INTO session_message VALUES ('two','modern','assistant',1,'{"content":[]}');
+""")
+for i in [2, 1]:
+    read = dict(type="tool", callID=str(i), tool="read",
+                state=dict(status="completed", input=dict(filePath="hidden"), output="private", time=dict(end=i)))
+    db.execute("INSERT INTO part VALUES (?, 'classic', 'one', ?, ?)", (str(i), i, json.dumps(read)))
+    shell = dict(type="tool", id=str(i), name="shell", time=dict(completed=i),
+                 state=dict(status="completed", input=dict(command="hidden"), metadata=dict(exit=1)))
+    db.execute("INSERT INTO session_part VALUES ('two', 'modern', ?, ?)", (i, json.dumps(shell)))
+shell["state"]["metadata"]["exit"] = 0
+db.execute("INSERT INTO session_message VALUES ('three','modern','assistant',2,?)", (json.dumps(dict(content=[shell])),))
+db.commit()
+db.close()
+PY
+
+export XDG_DATA_HOME="$fixture"
+unset OPENCODE_DB
+"$exe" analyse --source opencode --json | jq -e '.totals.sessions == 2 and .totals.subagents == 1 and .totals.calls == 5 and .totals.identical == 1 and .totals.retries == 1 and .totals.opencode.recoveries == 1'
+"$exe" simulate --source opencode --top-level --with-archive --read-limit 2 --json | jq -e '.totals.opencode.archived == 1 and .totals.sessions == 2 and .thresholds[0].with_rereads == 1'
+"$exe" explain modern --source opencode --root "$fixture/opencode" --json | jq -e '.detail.events[2].previous_line == 2 and .failure_streaks[0].run.requests == 1 and (tostring | test("private|hidden") | not)'

@@ -1,0 +1,72 @@
+namespace laps
+
+priv fn oc_sample(mut p: Parser, text: str, message: str = "one") {
+    p.tracker.line += 1
+    let .Ok(doc) = try std.json.Doc.parse(text) else { oc_gap(mut p); return }
+    if doc.root().get("content").is_some() { oc_inline(mut p, doc.root(), message) }
+    else { oc_part(mut p, doc.root(), message) }
+}
+
+test "OpenCode resolves XDG, OPENCODE_DB, custom roots and archive settings" {
+    provide { std.sys.MemFs } {
+        let opts = options(["analyse","--source","opencode","--top-level","--with-archive"], 0)?
+        resolve_roots(mut opts, "/home/test")?
+        assert opts.roots[0] == "/home/test/.local/share/opencode/opencode.db"
+        opts.roots.clear()
+        resolve_roots(mut opts, "", "", "", OpenCodeEnv { xdg: "/data", db: "channel.db" })?
+        assert opts.roots[0] == "/data/opencode/channel.db"
+        opts.roots.clear()
+        resolve_roots(mut opts, "", "", "", OpenCodeEnv { db: "/tmp/custom.db" })?
+        resolve_roots(mut opts, "", "", "", OpenCodeEnv { db: ":memory:" })?
+        assert opts.roots.len() == 1 && opts.roots[0] == "/tmp/custom.db"
+        opts.roots.clear()
+        assert (try resolve_roots(mut opts, "", "", "", OpenCodeEnv { db: ":memory:" })).is_err()
+    }
+}
+
+test "OpenCode counts matching read ranges, pruned reads and duplicate calls" {
+    let p = Parser { tracker: Tracker { detail: true } }
+    let read = r#"{"type":"tool","callID":"one","tool":"read","state":{"status":"completed","input":{"filePath":"secret","offset":2},"output":"private","time":{"end":125}}}"#
+    oc_sample(mut p, read)
+    oc_sample(mut p, read)
+    oc_sample(mut p, read.replace("one", "two"))
+    oc_sample(mut p, r#"{"type":"tool","id":"three","name":"read","time":{"pruned":10},"state":{"status":"completed","input":{"path":"secret","offset":2},"content":[{"type":"text","text":"private"}]}}"#)
+    oc_sample(mut p, read.replace("one", "four").replace(":2}",":3}"))
+    oc_boundary(mut p, "turn")
+    oc_sample(mut p, read.replace("one", "five"))
+    let s = complete(move p)
+    assert s.reads == 5 && s.rereads == 2 && s.identical == 1 && s.comparable == 1
+    assert s.opencode.duplicates == 1 && s.events[1].previous_line == 1 && s.events[1].time_ms == 125
+    assert !std.json.encode(s).contains("private") && !std.json.encode(s).contains("secret")
+}
+
+test "OpenCode distinguishes failed, recovered, unknown and unfinished shells across versions" {
+    let p = Parser { tracker: Tracker { detail: true } }
+    oc_sample(mut p, r#"{"content":[{"type":"tool","name":"shell","id":"a","state":{"status":"completed","input":{"command":"secret"},"metadata":{"exit":1}}},{"type":"tool","name":"shell","id":"b","state":{"status":"error","input":{"command":"secret"},"error":"private"}}]}"#)
+    oc_sample(mut p, r#"{"type":"tool","tool":"bash","state":{"status":"completed","input":{"command":"secret"},"metadata":{"exit":0},"output":"exit 1"}}"#)
+    oc_sample(mut p, r#"{"type":"tool","tool":"bash","state":{"status":"completed","input":{"command":"secret"},"metadata":{"exit":0},"output":"exit 1"}}"#)
+    oc_sample(mut p, r#"{"type":"tool","name":"shell","state":{"status":"completed","input":{"command":"secret"},"metadata":{"status":"running"},"content":[{"type":"text","text":"exit 0"}]}}"#)
+    oc_sample(mut p, r#"{"type":"tool","name":"shell","state":{"status":"streaming","input":"secret"}}"#)
+    let s = complete(move p)
+    assert s.calls == 5 && s.failed_bash == 2 && s.retries == 1 && s.unfinished == 1
+    assert s.opencode.unknown_exit == 1 && s.opencode.unchanged == 1 && s.opencode.recoveries == 1
+    assert s.bash_streak.requests == 1 && s.events[4].status == "unknown"
+    assert !std.json.encode(s).contains("secret") && !std.json.encode(s).contains("private")
+}
+
+test "OpenCode boundary events and malformed parts reset repeat detection" {
+    let p = Parser { tracker: Tracker { detail: true } }
+    let shell = r#"{"type":"tool","name":"shell","state":{"status":"completed","input":{"command":"private","workdir":"a"},"metadata":{"exit":7}}}"#
+    oc_sample(mut p, shell)
+    oc_sample(mut p, shell.replace(r#""a""#, r#""b""#))
+    oc_sample(mut p, r#"{"type":"tool","name":"cd","state":{"status":"completed"}}"#)
+    oc_sample(mut p, shell)
+    oc_sample(mut p, r#"{"type":"compaction"}"#)
+    oc_sample(mut p, shell)
+    oc_sample(mut p, r#"{"type":"tool"}"#)
+    oc_sample(mut p, shell)
+    oc_sample(mut p, r#"{"type":"tool","name":"private_plugin","state":{"status":"error"}}"#)
+    let s = complete(move p)
+    assert s.invalid == 1 && s.retries == 0 && s.failed_bash == 5 && s.errors == 6
+    assert !std.json.encode(s).contains("private")
+}
