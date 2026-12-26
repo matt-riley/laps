@@ -57,7 +57,7 @@ jobs:
           if [[ "$TARGET" == darwin_amd64 ]]; then
             # The default sharded build produces invalid x86_64 Mach-O relocations in Blood 0.0.23.
             blood build --release --target x86_64-apple-darwin --lto full -o dist/laps
-            lipo -verify_arch x86_64 dist/laps
+            lipo dist/laps -verify_arch x86_64
           else
             blood build --release -o dist/laps
             bash scripts/smoke.sh dist/laps
