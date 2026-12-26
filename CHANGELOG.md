@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.2](https://github.com/matt-riley/laps/compare/v0.1.1...v0.1.2) (2026-12-26)
+
+
+### Features
+
+* profile Claude Code sessions and track consecutive Bash errors ([cc671e2](https://github.com/matt-riley/laps/commit/cc671e263b325ed9402ba2c688477b65100f8202))
+
 ## [0.1.1](https://github.com/matt-riley/laps/compare/v0.1.0...v0.1.1) (2026-12-26)
 
 
