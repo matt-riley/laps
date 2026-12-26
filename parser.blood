@@ -1,5 +1,11 @@
 namespace laps
 
+priv fn stamp_ms(obj: std.json.DocNode) -> i64 {
+    if (try std.time.parse_rfc3339(field_text(obj, "timestamp"))) is .Ok(t) {
+        t.ns / 1000000i64
+    } else { -1i64 }
+}
+
 priv fn field_text(node: std.json.DocNode, key: str) -> str {
     let .Some(v) = node.get(key) else { return "" }
     v.as_str() ?? ""
@@ -15,8 +21,9 @@ priv fn label(value: str) -> str {
     out
 }
 
-priv struct Pending { name: str, key: str }
+priv struct Pending { name: str, key: str, request: str = "", background: bool = false }
 priv struct Parser {
+    claude: ClaudeState = ClaudeState {},
     codex: bool = false, state: CodexState = CodexState {},
     tracker: Tracker = Tracker {},
     pending: Map<str, Pending> = Map.new(),
@@ -33,6 +40,7 @@ priv fn parser_gap(mut p: Parser) {
         boundary(mut p.state.direct, "gap")
         p.pending.clear()
     }
+    if p.claude.active { claude_clear(mut p) }
     invalid(mut p.tracker)
 }
 
@@ -43,11 +51,13 @@ priv fn consume(mut p: Parser, mut doc: std.json.Doc, bytes: [u8]) {
         parser_gap(mut p)
         return
     }
-    if p.codex { codex_record(mut p, doc.root()) }
+    if p.claude.active { claude_record(mut p, doc.root()) }
+    else if p.codex { codex_record(mut p, doc.root()) }
     else { record(mut p, doc.root()) }
 }
 
 priv fn complete(move p: Parser) -> Session {
+    if p.claude.active { claude_clear(mut p) }
     if p.codex { use_direct(mut p) }
     boundary(mut p.tracker, "end")
     move p.tracker.data

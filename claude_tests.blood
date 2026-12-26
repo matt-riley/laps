@@ -1,0 +1,143 @@
+namespace laps
+
+priv fn claude_sample(text: str) -> Session {
+    let p = Parser {
+        claude: ClaudeState { active: true, owner: "sample" },
+        tracker: Tracker { detail: true },
+    }
+    let doc = std.json.Doc.new()
+    for line in text.lines() { consume(mut p, mut doc, line) }
+    complete(move p)
+}
+
+test "Claude Code resolves its own projects root and supports custom paths" {
+    provide { std.sys.MemFs } {
+        let o = options(["--source", "claude", "--top-level"], 0)?
+        resolve_roots(mut o, "/home/me", "/codex", "/claude")?
+        assert o.roots[0] == "/claude/projects"
+        let defaults = options(["--source", "claude-code"], 0)?
+        resolve_roots(mut defaults, "/home/me")?
+        assert defaults.roots[0] == "/home/me/.claude/projects"
+        let custom = options(["--source", "claude", "--root", "/first", "--root", "/second"], 0)?
+        resolve_roots(mut custom, "")?
+        assert custom.roots.len() == 2
+        assert (try options(["--source", "claude", "--with-archive"], 0)).is_err()
+    }
+}
+
+test "Claude pairs parallel tool results by id, ignores metadata and hides arguments and output" {
+    let s = claude_sample("""
+{"type":"assistant","cwd":"/private","message":{"id":"one","content":[{"type":"text","text":"secret"},{"type":"tool_use","id":"a","name":"Read","input":{"file_path":"private"}},{"type":"tool_use","id":"b","name":"Grep","input":{}}]}}
+{"type":"progress","data":{"type":"tool_result","tool_use_id":"a"}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"b","content":"secret"},{"type":"tool_result","tool_use_id":"a","content":[{"type":"text","text":"hidden"}]}]}}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"c","name":"Read","input":{"file_path":"private"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"c","content":[{"type":"text","text":"hidden"}]},{"type":"text","text":"secret"}]}}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"d","name":"mcp__private__secret","input":{}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"d","content":"hidden"}]}}
+""")
+    assert s.calls == 4 && s.reads == 2 && s.rereads == 1 && s.identical == 1
+    assert s.runs[0].count == 3 && s.runs[0].batches == 2 && s.runs[0].next_tool == "mcp"
+    assert s.events[0].tool == "grep" && s.events[2].previous_line == 3
+    let h = History { sessions: [move s] }
+    let output = render(h, Options { command: "explain", source: "claude", json: true })
+    assert !output.contains("secret") && !output.contains("private") && !output.contains("hidden")
+    assert simulate(h.sessions, 3).runs == 1
+}
+
+test "Claude read ranges, pages, directories and turns prevent unrelated matches" {
+    let s = claude_sample("""
+{"type":"assistant","cwd":"/a","message":{"content":[{"type":"tool_use","id":"a","name":"Read","input":{"file_path":"x","limit":2}},{"type":"tool_use","id":"b","name":"Read","input":{"file_path":"x","limit":1}},{"type":"tool_use","id":"c","name":"Read","input":{"file_path":"x","limit":1,"pages":"2"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"a"},{"type":"tool_result","tool_use_id":"b"},{"type":"tool_result","tool_use_id":"c"}]}}
+{"type":"assistant","cwd":"/b","message":{"content":[{"type":"tool_use","id":"d","name":"Read","input":{"file_path":"x","limit":2}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"d"}]}}
+{"type":"user","message":{"content":"new turn"}}
+{"type":"assistant","cwd":"/b","message":{"content":[{"type":"tool_use","id":"e","name":"Read","input":{"file_path":"x","limit":2}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"e"}]}}
+""")
+    assert s.reads == 5 && s.rereads == 0 && s.runs.len() == 2
+}
+
+test "Claude distinguishes a burst from repeated Bash failures, recoveries and unchanged results" {
+    let s = claude_sample("""
+{"type":"assistant","message":{"id":"first","content":[{"type":"tool_use","id":"a","name":"Bash","input":{"command":"x"}},{"type":"tool_use","id":"b","name":"Bash","input":{"command":"y"}}]}}
+{"type":"user","timestamp":"2026-01-01T00:00:01Z","message":{"content":[{"type":"tool_result","tool_use_id":"a","is_error":true},{"type":"tool_result","tool_use_id":"b","is_error":true}]}}
+{"type":"assistant","message":{"id":"second","content":[{"type":"tool_use","id":"c","name":"Bash","input":{"command":"x"}}]}}
+{"type":"user","timestamp":"2026-01-01T00:00:05Z","message":{"content":[{"type":"tool_result","tool_use_id":"c","is_error":true}]}}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"d","name":"Bash","input":{"command":"x"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"d","content":"done"}]}}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"e","name":"Bash","input":{"command":"x","description":"new"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"e","content":"done"}]}}
+""")
+    assert s.failed_bash == 3 && s.retries == 1 && s.claude.commands == 5
+    assert s.bash_streak.count == 3 && s.bash_streak.requests == 2 && s.bash_streak.elapsed_ms == 4000
+    assert s.claude.recoveries == 1 && s.events[3].previous_line == 4
+    assert s.claude.unchanged == 1 && s.claude.compared == 1
+    let h = History { sessions: [move s] }
+    let r = report(h, Options { source: "claude" })
+    assert r.failure_streaks[0].run.first == 2 && r.unchanged_shell[0].count == 1
+}
+
+test "Claude handles compaction, orphaned results, duplicate records and unfinished tools" {
+    let s = claude_sample("""
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"a","name":"Read","input":{}}]}}
+{"type":"system","subtype":"compact_boundary"}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"a"}]}}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"b","name":"Write","input":{}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"b"}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"b"}]}}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"c","name":"Read","input":{}}]}}
+""")
+    assert s.calls == 1 && s.unfinished == 2
+    assert s.claude.unmatched == 1 && s.claude.duplicates == 1
+}
+
+test "Claude prefers the more complete resume and assigns shared tools before filters" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/logs/subagents")?
+        let start = """
+{"type":"queue-operation","sessionId":"old"}
+{"type":"attachment","sessionId":"parent","timestamp":"2026-01-01T00:00:00Z","cwd":"/tmp/demo"}
+{"type":"assistant","sessionId":"parent","message":{"content":[{"type":"tool_use","id":"toolu_first","name":"Read","input":{"file_path":"x"}}]}}
+{"type":"user","sessionId":"parent","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_first"}]}}
+"""
+        let extra = """
+{"type":"assistant","sessionId":"parent","message":{"content":[{"type":"tool_use","id":"toolu_second","name":"Edit","input":{}}]}}
+{"type":"user","sessionId":"parent","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_second"}]}}
+"""
+        std.sys.write_text("/logs/a.jsonl", start)?
+        std.sys.write_text("/logs/b.jsonl", "$start\n$extra")?
+        let child = start.replace("\"type\":\"attachment\"", "\"type\":\"attachment\",\"agentId\":\"helper\",\"isSidechain\":true")
+        child.push("\n")
+        child.push(extra.replace("toolu_second", "toolu_third"))
+        std.sys.write_text("/logs/subagents/agent-helper.jsonl", child)?
+        let opts = Options { source: "claude", roots: ["/logs"], project: "demo" }
+        let h = scan(opts)
+        assert h.files == 3 && h.sessions.len() == 2 && h.duplicates == 1
+        assert total(h).calls == 3 && total(h).claude.inherited == 1
+        opts.command = "explain"
+        opts.prefix = "helper"
+        let one = scan(opts)
+        assert one.sessions[0].id == "helper@parent" && one.sessions[0].calls == 1
+        opts.prefix = ""
+        opts.top_level = true
+        assert total(scan(opts)).calls == 2
+    }
+}
+
+test "Claude fork starts at the new owner, breaks on malformed JSON and counts each gap once" {
+    provide { std.sys.MemFs } {
+        let text = """
+{"type":"user","sessionId":"older","cwd":"/tmp/old","message":{"content":[{"type":"tool_result","tool_use_id":"old"}]}}
+{"type":"user","sessionId":"newer","cwd":"/tmp/new","message":{"content":"start"}}
+{"type":"assistant","sessionId":"newer","message":{"content":[{"type":"tool_use","id":"x","name":"Read","input":{"file_path":"x"}}]}}
+{broken
+{"type":"user","sessionId":"newer","message":{"content":[{"type":"tool_result","tool_use_id":"x"}]}}
+"""
+        std.sys.write_text("/fork.jsonl", text)?
+        let h = scan(Options { source: "claude", roots: ["/fork.jsonl"] })
+        let s = h.sessions[0]
+        assert s.id == "newer" && s.project == "new"
+        assert s.invalid == 1 && s.unfinished == 1 && s.calls == 0
+        assert s.claude.inherited == 1 && s.claude.unmatched == 1
+    }
+}

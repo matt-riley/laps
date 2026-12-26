@@ -1,0 +1,230 @@
+namespace laps
+
+@derive(Copy, std.Json)
+priv struct ClaudeStats {
+    commands: u64 = 0, repeat_ok: u64 = 0, compared: u64 = 0, unchanged: u64 = 0,
+    recoveries: u64 = 0, duplicates: u64 = 0, inherited: u64 = 0, unmatched: u64 = 0,
+}
+
+@derive(Copy, std.Json)
+priv struct FailureRun {
+    count: u64 = 0, first: u64 = 0, last: u64 = 0, requests: u64 = 0, elapsed_ms: i64 = -1,
+}
+
+priv struct ClaudeState {
+    failures: FailureRun = FailureRun {}, start_ms: i64 = -1, requests: Set<str> = Set.new(),
+    active: bool = false, catalog: bool = false,
+    owner: str = "", agent: str = "", cwd: str = "",
+    ids: Vec<str> = [], seen: Set<str> = Set.new(), excluded: Set<str> = Set.new(),
+}
+
+priv fn flag_value(obj: std.json.DocNode, key: str) -> bool {
+    if obj.get(key) is .Some(v) { v.as_bool() ?? false } else { false }
+}
+
+priv fn claude_clear(mut p: Parser) {
+    p.tracker.data.unfinished += p.pending.len()
+    p.pending.clear()
+    claude_reset_failures(mut p)
+}
+
+priv fn claude_reset_failures(mut p: Parser) {
+    p.claude.failures = FailureRun {}
+    p.claude.requests.clear()
+}
+
+// One assistant message can launch several commands before any result is
+// visible. Count originating messages separately from consecutive errors.
+priv fn claude_failure(mut p: Parser, request: str) {
+    if p.claude.failures.count == 0 {
+        p.claude.failures.first = p.tracker.line
+        p.claude.start_ms = p.tracker.time_ms
+    }
+    p.claude.failures.count += 1
+    p.claude.failures.last = p.tracker.line
+    if !request.is_empty() && p.claude.requests.insert(request.clone()) {
+        p.claude.failures.requests += 1
+    }
+    p.claude.failures.elapsed_ms = if p.claude.start_ms >= 0 && p.tracker.time_ms >= p.claude.start_ms {
+        p.tracker.time_ms - p.claude.start_ms
+    } else { -1i64 }
+    if p.claude.failures.count > p.tracker.data.bash_streak.count {
+        p.tracker.data.bash_streak = p.claude.failures
+    }
+}
+
+// A fork may start with records copied from a different session. Index the
+// last owning conversation, ignoring standalone titles and queue records.
+priv fn claude_header(mut p: Parser, obj: std.json.DocNode) {
+    let id = field_text(obj, "sessionId")
+    if id.is_empty() { return }
+    if id != p.claude.owner {
+        p.claude.owner = id.clone()
+        p.claude.agent = ""
+        p.claude.cwd = ""
+        p.claude.ids.clear()
+        p.claude.seen.clear()
+        p.tracker.data = Session {}
+        p.header = true
+    }
+    let agent = field_text(obj, "agentId")
+    if !agent.is_empty() { p.claude.agent = agent.clone() }
+    if !p.claude.agent.is_empty() || flag_value(obj, "isSidechain") { p.tracker.data.subagent = true }
+    if p.tracker.data.started.is_empty() { p.tracker.data.started = label(field_text(obj, "timestamp")) }
+    if p.tracker.data.project.is_empty() {
+        let cwd = field_text(obj, "cwd")
+        if !cwd.is_empty() {
+            p.claude.cwd = cwd.clone()
+            p.tracker.data.project = label(std.path.file_name(cwd) ?? "?")
+        }
+    }
+}
+
+// Only fixed labels reach the report. In particular, a server name embedded
+// in an MCP tool identifier can contain private workspace information.
+priv fn claude_name(name: str) -> str {
+    match name {
+        "Read" => "read",
+        "Bash" => "bash",
+        "Grep" => "grep",
+        "Glob" => "find",
+        "LS" => "ls",
+        "WebFetch" => "web_fetch",
+        "WebSearch" => "web_search",
+        "ToolSearch" => "tool_search",
+        "Write" => "write",
+        "Edit" | "MultiEdit" | "NotebookEdit" => "edit",
+        "Agent" | "Task" => "agent",
+        "TaskOutput" => "task_output",
+        "TaskCreate" | "TaskUpdate" | "TaskStop" => "task",
+        "Skill" => "skill",
+        "AskUserQuestion" => "question",
+        _ => if name.starts_with("mcp__") { "mcp" } else { "other" },
+    }
+}
+
+priv fn claude_key(block: std.json.DocNode, name: str, cwd: str) -> str {
+    if name != "bash" && name != "read" { return "" }
+    let .Some(args) = block.get("input") else { return "" }
+    if name == "bash" {
+        let cmd = field_text(args, "command")
+        if cmd.is_empty() { return "" }
+        let bg = flag_value(args, "run_in_background")
+        return "${cwd.len()}/$cwd/$bg/$cmd"
+    }
+    let path = field_text(args, "file_path")
+    let offset = range_field(args, "offset")
+    let limit = range_field(args, "limit")
+    let pages = field_text(args, "pages")
+    if path.is_empty() || offset.is_empty() || limit.is_empty() { return "" }
+    "${cwd.len()}/$cwd/$offset/$limit/${pages.len()}/$pages/$path"
+}
+
+priv fn claude_content(block: std.json.DocNode, bash: bool) -> str {
+    let .Some(content) = block.get("content") else { return "" }
+    if content.as_str() is .Some(value) {
+        if bash && (value.starts_with("(Bash completed") || value.starts_with("Command running in background")
+            || value.starts_with("<persisted-output>")) { return "" }
+        return value.clone()
+    }
+    if content.is_array() && content.len() > 0 { return content.encode() }
+    ""
+}
+
+priv fn claude_result(mut p: Parser, block: std.json.DocNode) {
+    let id = field_text(block, "tool_use_id")
+    if id.is_empty() { parser_gap(mut p); return }
+    if !p.claude.seen.insert(id.clone()) {
+        if !p.claude.catalog { p.tracker.data.claude.duplicates += 1 }
+        return
+    }
+    if p.claude.catalog { p.claude.ids.push(move id); return }
+    let pending = p.pending.remove(id)
+    if p.claude.excluded.contains(id) {
+        p.tracker.data.claude.inherited += 1
+        claude_reset_failures(mut p)
+        boundary(mut p.tracker, "inherited")
+        return
+    }
+    let .Some(call) = pending else {
+        p.tracker.data.claude.unmatched += 1
+        claude_reset_failures(mut p)
+        boundary(mut p.tracker, "unmatched")
+        return
+    }
+    let error = flag_value(block, "is_error")
+    if error && call.name == "bash" { claude_failure(mut p, call.request) }
+    else { claude_reset_failures(mut p) }
+    let content = if !error && !call.background && (call.name == "bash" || call.name == "read") {
+        claude_content(block, call.name == "bash")
+    } else { "" }
+    if call.name == "bash" {
+        let rerun = shell_command(mut p.tracker, "bash", call.key, error, content)
+        if rerun.recovered_from > 0 {
+            p.tracker.data.claude.recoveries += 1
+            if p.tracker.detail {
+                let i = p.tracker.data.events.len() - 1
+                p.tracker.data.events[i].action = "succeeded after error"
+                p.tracker.data.events[i].previous_line = rerun.recovered_from
+            }
+        }
+        p.tracker.data.claude.commands += 1
+        p.tracker.data.claude.repeat_ok += rerun.repeat_ok
+        p.tracker.data.claude.compared += rerun.compared
+        p.tracker.data.claude.unchanged += rerun.unchanged
+    } else {
+        let read = call.name == "web_fetch" || call.name == "web_search"
+        p.tracker.data.results += 1
+        observe(mut p.tracker, call.name, call.key, error, false, content, false, read)
+    }
+}
+
+priv fn claude_record(mut p: Parser, obj: std.json.DocNode) {
+    let kind = field_text(obj, "type")
+    if kind.is_empty() { parser_gap(mut p); return }
+    if kind != "assistant" && kind != "user" && kind != "system" && kind != "attachment" { return }
+    if p.claude.catalog { claude_header(mut p, obj) }
+    let session = field_text(obj, "sessionId")
+    let foreign = !session.is_empty() && session != p.claude.owner
+    if kind == "system" || kind == "attachment" {
+        if !foreign && kind == "system" && field_text(obj, "subtype") == "compact_boundary" {
+            claude_clear(mut p)
+            boundary(mut p.tracker, "compaction")
+        }
+        return
+    }
+    let .Some(m) = obj.get("message") else { parser_gap(mut p); return }
+    let .Some(blocks) = m.get("content") else { parser_gap(mut p); return }
+    let result = false
+    let cwd = field_text(obj, "cwd")
+    if !foreign && !cwd.is_empty() { p.claude.cwd = move cwd }
+    if blocks.is_array() {
+        let it = blocks.elems()
+        while it.next(blocks) is .Some(block) {
+            let typ = field_text(block, "type")
+            if kind == "assistant" && typ == "tool_use" && !foreign && !p.claude.catalog {
+                let id = field_text(block, "id")
+                let tool = field_text(block, "name")
+                if id.is_empty() || tool.is_empty() { parser_gap(mut p); continue }
+                if p.claude.seen.contains(id) { continue }
+                let name = claude_name(tool)
+                let key = claude_key(block, name, p.claude.cwd)
+                let request = field_text(m, "id")
+                let background = if block.get("input") is .Some(args) { flag_value(args, "run_in_background") } else { false }
+                p.pending.insert(move id, Pending { name, key, request, background })
+                p.tracker.data.has_requests = true
+            } else if kind == "user" && typ == "tool_result" {
+                result = true
+                if foreign { p.tracker.data.claude.inherited += 1; continue }
+                p.tracker.time_ms = stamp_ms(obj)
+                claude_result(mut p, block)
+            }
+        }
+    }
+    // User-role messages also deliver tools, including parallel results.
+    // Only an actual user turn should reset the comparison window.
+    if kind == "user" && !foreign && !result && (!flag_value(obj, "isMeta") || flag_value(obj, "isCompactSummary")) {
+        claude_reset_failures(mut p)
+        boundary(mut p.tracker, "turn")
+    }
+}

@@ -1,0 +1,70 @@
+namespace laps
+
+priv struct Command {
+    key: str, output: str, index: u64, line: u64, ok: bool, time_ms: i64,
+    streak: u64, first: u64, started_ms: i64,
+}
+
+@derive(Copy)
+priv struct Rerun { repeat_ok: u64 = 0, compared: u64 = 0, unchanged: u64 = 0, recovered_from: u64 = 0 }
+
+// Compare the nearest identical shell invocation in the last ten completed
+// tools. Retain both successful and failed attempts so a failure interrupts
+// a series of successes. Contents and command keys never leave the tracker.
+priv fn shell_command(mut t: Tracker, name: str, key: str, failed: bool, output: str) -> Rerun {
+    let repeat = Rerun {}
+    t.data.results += 1
+    let content = if name == "read" { output.clone() } else { "" }
+    observe(mut t, name, key, failed, false, content, true)
+    if key.is_empty() { t.recent.clear(); return repeat }
+    while !t.recent.is_empty() && t.data.calls - t.recent[0].index > 10 {
+        let _ = t.recent.try_remove(0)
+    }
+    let streak = 1u64
+    let first = t.line
+    let started = t.time_ms
+    let i = t.recent.len()
+    while !failed && i > 0 {
+        i -= 1
+        let prev = t.recent[i]
+        if prev.key != key { continue }
+        if !prev.ok { repeat.recovered_from = prev.line; break }
+        repeat.repeat_ok += 1
+        let action = "rerun"
+        if !prev.output.is_empty() && !output.is_empty() {
+            repeat.compared += 1
+            if prev.output == output {
+                repeat.unchanged += 1
+                action = "same output"
+                // Preserve one example even for interleaved polling, but
+                // extend the sequence only for adjacent identical results.
+                let adjacent = prev.index + 1 == t.data.calls
+                if adjacent {
+                    first = prev.first
+                    started = prev.started_ms
+                    streak = prev.streak + 1
+                }
+                if t.data.same_pair.first == 0 || streak > t.data.same_pair.count || (adjacent && t.data.same_pair.batches > t.data.same_pair.count) {
+                    let begin = if adjacent { started } else { prev.time_ms }
+                    let span = if begin >= 0 && t.time_ms >= begin { t.time_ms - begin } else { -1i64 }
+                    t.data.same_pair = Sequence {
+                        first: if adjacent { first } else { prev.line }, last: t.line,
+                        count: if adjacent { streak } else { 2u64 }, batches: if adjacent { streak } else { t.data.calls - prev.index + 1 },
+                        identical: if adjacent { streak - 1 } else { 1u64 }, elapsed_ms: span,
+                    }
+                }
+            } else { action = "changed output" }
+        }
+        if t.detail && t.data.events[t.data.events.len() - 1].action.is_empty() {
+            let last = t.data.events.len() - 1
+            t.data.events[last].previous_line = prev.line
+            t.data.events[last].action = move action
+        }
+        break
+    }
+    t.recent.push(Command {
+        key: key.clone(), output: output.clone(), index: t.data.calls, line: t.line, ok: !failed,
+        time_ms: t.time_ms, streak, first, started_ms: started,
+    })
+    repeat
+}

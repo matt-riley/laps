@@ -1,6 +1,6 @@
 # laps
 
-Explore Pi and Codex tool use on your machine. Find repeated file reads,
+Explore Pi, Codex and Claude Code tool use on your machine. Find repeated file reads,
 shell retries and unchanged command results, then replay read-only
 thresholds against the same history.
 Written in Blood using only its standard library.
@@ -26,6 +26,9 @@ laps explain SESSION_ID_PREFIX
 laps analyse --source codex --with-archive
 laps simulate --source codex --top-level --read-limit 10,20,40
 laps explain SESSION_ID_PREFIX --source codex --with-archive
+laps analyse --source claude
+laps simulate --source claude --top-level --read-limit 5,10,20,40
+laps explain SESSION_ID_PREFIX --source claude
 ```
 
 Start with `analyse`, then copy a session prefix from a ranking into
@@ -57,9 +60,15 @@ The built-in streaming decoder needs no external tools. Each thread counts
 once, including subagents. Add `--top-level` to exclude threads with
 a `parent_thread_id`. Use the same source and archive flags for `explain`.
 
+Use `--source claude` (alias `claude-code`) for Claude Code JSONL transcripts
+in `~/.claude/projects`. Laps respects `CLAUDE_CONFIG_DIR`. Subagent logs
+under the project tree are included unless you use `--top-level`. To add a
+separate archive, give both paths with `--root`. The `--with-archive`
+shortcut applies only to Pi and Codex.
+
 - Directories are scanned recursively for the selected format. Symlink entries
-  are skipped. The first selected copy of a session ID wins, in root order
-  then sorted path order. Filter by the working directory's final component
+  are skipped. Pi and Codex select the first matching copy of each session
+  in root order then sorted path order. Filter by the working directory's final component
   with `--project`. Labels use printable ASCII, limited to 120 bytes.
 - `--since` uses the session **start**, with rolling 24-hour days or midnight
   UTC for an ISO date. Filesystem modification times are irrelevant.
@@ -69,14 +78,46 @@ a `parent_thread_id`. Use the same source and archive flags for `explain`.
 - Each file is read in 256 KiB windows up to its size at open. Zstandard
   streams are limited to 8 GiB of output per file and a 16 MiB window.
   Corrupt compressed inputs are skipped. Oversized records above 32 MiB
-  for Pi or 64 MiB for Codex, malformed JSON and detected parent jumps
-  break runs. A valid final record needs no newline.
+  for Pi and Claude Code or 64 MiB for Codex break runs. So do malformed
+  JSON records and detected Pi parent jumps. A valid final record needs no newline.
   Append-order replay includes work on abandoned branches. Independent forked
   sessions with different IDs can contain shared history.
 - Exit 0 means success. Exit 1 signals a partial scan with skipped inputs
   or invalid records, or a write error. Exit 2 means invalid arguments,
   missing or ambiguous selection, or no matching sessions. Coverage counters
   disclose gaps in the recorded telemetry even on success.
+
+## How Claude Code is counted
+
+- Claude Code uses user-role messages for both prompts and tool results.
+  Laps pairs assistant `tool_use` blocks and user `tool_result` blocks by
+  ID in result order. It ignores progress events and embedded copies of
+  messages. A batch is one JSONL result record. Separate results from
+  one assistant message can appear many lines apart.
+- The first pass indexes metadata and result IDs. If the same thread
+  occurs more than once, Laps chooses the copy with the most distinct
+  results, then the most lines. Divergent copies are not merged. A fork
+  can start with records from another session. The last conversation ID
+  owns the file. Subagent IDs have the form `agentId@sessionId`.
+- The second pass replays each selected thread. Shared `toolu_` result
+  IDs count once across the indexed files. Top-level threads take priority,
+  then earlier start times and session IDs. Filters apply after ownership
+  is assigned, so `explain` agrees with `analyse` over the same roots.
+  Coverage includes duplicate, inherited and unmatched results, and
+  requests with no recorded result.
+- Read-only streaks include Read, Grep, Glob, LS, ToolSearch, WebFetch
+  and WebSearch. A repeated Read must match the directory, path, offset,
+  limit and pages. Bash and MCP calls end the streak. A shell script can
+  perform several operations and Laps never tries to interpret it.
+- Bash repeats match the exact command, working directory and background
+  flag within ten completed tools. A user turn, compaction, edit, write
+  or gap resets the window. Laps compares captured nonempty results,
+  excluding background launches and known placeholders.
+- `totals.claude.recoveries` counts successful retries after a failure.
+  `failure_streaks` ranks each thread's longest stretch of at least two
+  consecutive Bash errors, including different commands. The message count
+  uses distinct recorded assistant message IDs. One message may launch
+  several commands before Claude sees any failures.
 
 ## How Codex is counted
 
@@ -160,8 +201,8 @@ mise exec -- blood build --release -o laps
 
 The normal suite includes the property test. Blood requires its VM to
 generate Tape inputs, so the native release pass excludes that tag.
-Tests use synthetic events and in-memory files. Neither Pi nor Codex is
-required to run them.
+Tests use synthetic events and in-memory files. They run without Pi,
+Codex or Claude Code installed.
 
 
 ## Licence

@@ -26,3 +26,15 @@ export CODEX_HOME="$fixture/codex"
 "$exe" analyse --source codex --with-archive --json | jq -e '.totals.codex.unchanged == 1 and .unchanged_shell[0].example.count == 2'
 "$exe" simulate --source codex --with-archive --read-limit 2 --json | jq -e '.thresholds[0].runs == 1'
 "$exe" explain thread --source codex --with-archive --json | jq -e '.detail.events[1].previous_line == 2 and (tostring | contains("hidden") | not)'
+
+mkdir -p "$fixture/claude/projects/example"
+cat > "$fixture/claude/projects/example/thread.jsonl" <<'JSONL'
+{"type":"queue-operation","sessionId":"example"}
+{"type":"assistant","sessionId":"example","cwd":"/tmp/example","message":{"id":"one","content":[{"type":"tool_use","id":"a","name":"Read","input":{"file_path":"hidden"}},{"type":"tool_use","id":"b","name":"Read","input":{"file_path":"hidden"}}]}}
+{"type":"user","sessionId":"example","message":{"content":[{"type":"tool_result","tool_use_id":"b","content":"private"},{"type":"tool_result","tool_use_id":"a","content":"private"}]}}
+JSONL
+
+export CLAUDE_CONFIG_DIR="$fixture/claude"
+"$exe" analyse --source claude --json | jq -e '.source == "claude" and .totals.calls == 2 and .totals.identical == 1'
+"$exe" simulate --source claude --read-limit 2 --json | jq -e '.thresholds[0].runs == 1 and .thresholds[0].one_batch == 1'
+"$exe" explain example --source claude --json | jq -e '.detail.events[1].previous_line == 3 and (tostring | test("private|hidden") | not)'

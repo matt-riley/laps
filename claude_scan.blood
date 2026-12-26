@@ -1,0 +1,84 @@
+namespace laps
+
+priv struct ClaudeFile {
+    path: str, owner: str, cwd: str, meta: Session, ids: Vec<str>, lines: u64,
+}
+
+// Claude transcripts have no dedicated header. Index only metadata and
+// result IDs so a shorter copy cannot hide a later resume or subagent.
+// Do not retain prompts, command arguments or tool output in the index.
+priv fn claude_file(path: str, opts: Options) -> ClaudeFile
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    let parser = Parser { claude: ClaudeState { active: true, catalog: true } }
+    let p = parse_file(path, opts, move parser)?
+    let meta = move p.tracker.data
+    // The replay counts malformed lines once, even when indexing saw them.
+    meta.invalid = 0
+    if !p.claude.owner.is_empty() {
+        let id = label(p.claude.owner)
+        if meta.subagent {
+            let agent = p.claude.agent.clone()
+            if agent.is_empty() {
+                let filename = std.path.file_name(path) ?? ""
+                agent = if filename.starts_with("agent-") && filename.ends_with(".jsonl") && filename.len() > 12 {
+                    filename[6..filename.len() - 6].clone()
+                } else { "agent" }
+            }
+            meta.id = "${label(agent)}@$id"
+        } else { meta.id = move id }
+    }
+    if meta.project.is_empty() { meta.project = "?" }
+    ClaudeFile {
+        path: path.clone(), owner: move p.claude.owner, cwd: move p.claude.cwd,
+        meta, ids: move p.claude.ids, lines: p.tracker.line,
+    }
+}
+
+priv fn scan_claude(opts: Options) -> History needs { std.sys.Fs } {
+    let h = History {}
+    let candidates: Vec<ClaudeFile> = []
+    let positions: Map<str, u64> = Map.new()
+    for root in opts.roots {
+        let files: Vec<str> = []
+        collect(root, false, mut files, mut h.skipped)
+        files.sort()
+        for path in files {
+            h.files += 1
+            let .Ok(file) = try claude_file(path, opts) else { h.skipped += 1; continue }
+            if file.meta.id.is_empty() { h.skipped += 1; continue }
+            if positions.lookup(file.meta.id) is .Some(i) {
+                h.duplicates += 1
+                if file.ids.len() > candidates[i].ids.len()
+                    || (file.ids.len() == candidates[i].ids.len() && file.lines > candidates[i].lines) {
+                    candidates[i] = move file
+                }
+            } else {
+                positions.insert(file.meta.id.clone(), candidates.len())
+                candidates.push(move file)
+            }
+        }
+    }
+    // Give the original conversation priority over copied subagent context.
+    // Assign ownership before applying filters so explain reproduces analyse.
+    candidates.sort_by { a, b =>
+        if a.meta.subagent != b.meta.subagent { if a.meta.subagent { Ordering.Greater } else { Ordering.Less } }
+        else if a.meta.started != b.meta.started { a.meta.started.cmp(b.meta.started) }
+        else { a.meta.id.cmp(b.meta.id) }
+    }
+    let known: Set<str> = Set.new()
+    for file in move candidates {
+        let state = ClaudeState { active: true, owner: move file.owner, cwd: move file.cwd }
+        for id in move file.ids {
+            if id.starts_with("toolu_") && !known.insert(id.clone()) { state.excluded.insert(move id) }
+        }
+        if !selected(file.meta, opts) { h.filtered += 1; continue }
+        let parser = Parser {
+            header: true, claude: move state,
+            tracker: Tracker { detail: opts.command == "explain", data: move file.meta },
+        }
+        let .Ok(p) = try parse_file(file.path, opts, move parser) else { h.skipped += 1; continue }
+        if !p.header { h.skipped += 1; continue }
+        h.sessions.push(complete(move p))
+    }
+    move h
+}

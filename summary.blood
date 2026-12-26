@@ -30,6 +30,7 @@ priv fn simulate(sessions: Vec<Session>, limit: u64) -> Threshold {
 
 @derive(std.Json)
 priv struct Totals {
+    claude: ClaudeStats = ClaudeStats {},
     subagents: u64 = 0, with_calls: u64 = 0, request_only: u64 = 0, codex: CodexStats = CodexStats {},
     files: u64, skipped: u64, duplicates: u64, filtered: u64, sessions: u64,
     results: u64 = 0, wrappers: u64 = 0, opaque: u64 = 0,
@@ -48,6 +49,14 @@ priv fn total(h: History) -> Totals {
         if s.subagent { t.subagents += 1 }
         if s.calls > 0 { t.with_calls += 1 }
         else if s.has_requests { t.request_only += 1 }
+        t.claude.recoveries += s.claude.recoveries
+        t.claude.commands += s.claude.commands
+        t.claude.repeat_ok += s.claude.repeat_ok
+        t.claude.compared += s.claude.compared
+        t.claude.unchanged += s.claude.unchanged
+        t.claude.duplicates += s.claude.duplicates
+        t.claude.unmatched += s.claude.unmatched
+        t.claude.inherited += s.claude.inherited
         t.codex.commands += s.codex.commands
         t.codex.classified += s.codex.classified
         t.codex.repeat_ok += s.codex.repeat_ok
@@ -157,9 +166,10 @@ priv struct SameHit {
 priv fn unchanged_hits(sessions: Vec<Session>, top: u64) -> Vec<SameHit> {
     let rows: Vec<SameHit> = []
     for s in sessions {
-        if s.codex.unchanged == 0 { continue }
+        let count = s.codex.unchanged + s.claude.unchanged
+        if count == 0 { continue }
         rows.push(SameHit {
-            id: s.id.clone(), project: s.project.clone(), count: s.codex.unchanged, example: s.same_pair,
+            id: s.id.clone(), project: s.project.clone(), count, example: s.same_pair,
         })
     }
     rows.sort_by { a, b =>
@@ -169,7 +179,23 @@ priv fn unchanged_hits(sessions: Vec<Session>, top: u64) -> Vec<SameHit> {
 }
 
 @derive(std.Json)
+priv struct FailureHit { id: str, project: str, run: FailureRun }
+
+priv fn failure_hits(sessions: Vec<Session>, top: u64) -> Vec<FailureHit> {
+    let rows: Vec<FailureHit> = []
+    for s in sessions {
+        if s.bash_streak.count < 2 { continue }
+        rows.push(FailureHit { id: s.id.clone(), project: s.project.clone(), run: s.bash_streak })
+    }
+    rows.sort_by { a, b =>
+        if a.run.count != b.run.count { b.run.count.cmp(a.run.count) } else { a.id.cmp(b.id) }
+    }
+    rows.slice(0, std.num.min(top, rows.len()))
+}
+
+@derive(std.Json)
 priv struct Report {
+    failure_streaks: Vec<FailureHit> = [],
     source: str, totals: Totals, consecutive: Repetition, thresholds: Vec<Threshold> = [],
     longest: Vec<Hit> = [], repeated: Vec<Hit> = [],
     unchanged_shell: Vec<SameHit> = [], repeat_failures: Vec<RetryHit> = [],
@@ -181,7 +207,8 @@ priv fn report(h: History, opts: Options) -> Report {
     if opts.command == "simulate" {
         for limit in opts.limits { result.thresholds.push(simulate(h.sessions, limit)) }
     } else {
-        if opts.source == "codex" { result.unchanged_shell = unchanged_hits(h.sessions, opts.top) }
+        if opts.source != "pi" { result.unchanged_shell = unchanged_hits(h.sessions, opts.top) }
+        if opts.source == "claude" { result.failure_streaks = failure_hits(h.sessions, opts.top) }
         result.repeat_failures = retry_hits(h.sessions, opts.top)
         result.longest = hits(h.sessions, opts.top, false)
         result.repeated = hits(h.sessions, opts.top, true)

@@ -3,15 +3,16 @@ namespace laps
 priv const VERSION: str = "0.1.1" // x-release-please-version
 
 priv const HELP: str = """
-laps   •   local Pi and Codex session profiler
+laps   •   local Pi, Codex and Claude Code session profiler
 
   laps analyse [--top N]
   laps explain SESSION_PREFIX [--top N]
   laps simulate [--read-limit 20,30,40,50]
 
-  --source pi|codex Use Pi (default) or Codex. Defaults to ~/.pi/agent/sessions
-                    or ~/.codex/sessions. Codex respects CODEX_HOME.
-  --top-level       Exclude Codex subagent threads.
+  --source NAME     pi (default), codex or claude. Claude Code reads
+                    ~/.claude/projects and respects CLAUDE_CONFIG_DIR.
+                    Codex reads ~/.codex/sessions and respects CODEX_HOME.
+  --top-level       Exclude Codex or Claude Code subagent threads.
   --root PATH       Override the default directory or file. Repeat to combine.
   --with-archive    Include Pi's Proton Drive archive or Codex archived_sessions.
   --since 30d       Sessions starting within N days, or since YYYY-MM-DD UTC.
@@ -75,8 +76,11 @@ priv fn options(args: Vec<str>, now: i64) -> Options fails { Usage } {
         i += 1
         match flag {
             "--source" => {
-                if v != "pi" && v != "codex" { fail Usage { message: "Choose --source pi or --source codex" } }
-                o.source = v.clone()
+                match v {
+                    "claude" | "claude-code" => o.source = "claude",
+                    "pi" | "codex" => o.source = v.clone(),
+                    _ => fail Usage { message: "Choose --source pi, codex or claude" },
+                }
             }
             "--root" => o.roots.push(v.clone()),
             "--project" => o.project = v.clone(),
@@ -99,11 +103,23 @@ priv fn options(args: Vec<str>, now: i64) -> Options fails { Usage } {
             _ => fail Usage { message: "Unknown option ${label(flag)}" },
         }
     }
-    if o.top_level && o.source != "codex" { fail Usage { message: "Use --top-level with --source codex" } }
+    if o.top_level && o.source == "pi" { fail Usage { message: "Use --top-level with --source codex or claude" } }
+    if o.archive && o.source == "claude" {
+        fail Usage { message: "For Claude Code, pass the projects and archive directories as separate --root paths" }
+    }
     move o
 }
 
-priv fn resolve_roots(mut opts: Options, home: str, codex_home: str = "") needs { std.sys.Fs } fails { Usage } {
+priv fn resolve_roots(mut opts: Options, home: str, codex_home: str = "", claude_home: str = "") needs { std.sys.Fs } fails { Usage } {
+    if opts.source == "claude" {
+        if !opts.roots.is_empty() { return }
+        if home.is_empty() && claude_home.is_empty() {
+            fail Usage { message: "HOME and CLAUDE_CONFIG_DIR unavailable. Specify --root" }
+        }
+        let base = if claude_home.is_empty() { std.path.join(home, ".claude") } else { claude_home.clone() }
+        opts.roots.push(std.path.join(base, "projects"))
+        return
+    }
     if opts.source == "codex" {
         if home.is_empty() && codex_home.is_empty() && (opts.roots.is_empty() || opts.archive) {
             fail Usage { message: "HOME and CODEX_HOME unavailable. Specify --root" }
@@ -142,9 +158,10 @@ priv fn run_cli(args: Vec<str>) -> u8
     }
     if args.contains("--version") { std.sys.Stdio.write_out("laps $VERSION\n")?; return 0 }
     let opts = options(args, std.sys.Clock.wall().ns)?
-    resolve_roots(mut opts, std.sys.Env.var("HOME") ?? "", std.sys.Env.var("CODEX_HOME") ?? "")?
+    resolve_roots(mut opts, std.sys.Env.var("HOME") ?? "", std.sys.Env.var("CODEX_HOME") ?? "",
+        std.sys.Env.var("CLAUDE_CONFIG_DIR") ?? "")?
     let h = scan(opts)
-    let source = if opts.source == "codex" { "Codex" } else { "Pi" }
+    let source = source_name(opts.source)
     if h.sessions.is_empty() {
         if h.skipped > 0 { fail Usage { message: "No matching sessions. ${h.skipped} paths unreadable or missing a $source header" } }
         fail Usage { message: "No matching $source sessions. Check --root and filters" }

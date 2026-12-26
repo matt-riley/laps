@@ -32,6 +32,7 @@ priv struct Event {
 
 @derive(std.Json)
 priv struct Session {
+    claude: ClaudeStats = ClaudeStats {},
     subagent: bool = false, has_requests: bool = false, codex: CodexStats = CodexStats {},
     id: str = "", project: str = "", started: str = "",
     results: u64 = 0, wrappers: u64 = 0, opaque: u64 = 0,
@@ -39,6 +40,7 @@ priv struct Session {
     nested: u64 = 0, calls: u64 = 0, errors: u64 = 0,
     reads: u64 = 0, rereads: u64 = 0, comparable: u64 = 0, identical: u64 = 0,
     failed_bash: u64 = 0, retries: u64 = 0,
+    bash_streak: FailureRun = FailureRun {},
     same_pair: Sequence = Sequence {},
     first_failure: u64 = 0, first_retry: u64 = 0,
     invalid: u64 = 0, branches: u64 = 0,

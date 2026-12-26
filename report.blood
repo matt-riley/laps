@@ -1,5 +1,9 @@
 namespace laps
 
+priv fn source_name(name: str) -> str {
+    match name { "codex" => "Codex", "claude" => "Claude Code", _ => "Pi" }
+}
+
 priv fn plural(n: u64, noun: str) -> str {
     if n == 1 { "1 $noun" } else { "$n ${noun}s" }
 }
@@ -27,9 +31,9 @@ priv fn print_hits(mut out: str, title: str, rows: Vec<Hit>) {
     }
 }
 
-priv fn print_simulation(mut out: str, rows: Vec<Threshold>, codex: bool) {
+priv fn print_simulation(mut out: str, rows: Vec<Threshold>, compact: bool) {
     out.push("\nRead-only streaks reaching each limit\n")
-    if codex {
+    if compact {
         out.push("  Limit   Runs  Sessions  Rereads  Edit next\n")
         for r in rows {
             number(mut out, r.limit, 7)
@@ -96,27 +100,45 @@ priv fn render(h: History, opts: Options) -> str {
     if opts.json { return "${std.json.encode(r)}\n" }
     let t = r.totals
     let codex = opts.source == "codex"
-    let source = if codex { "Codex" } else { "Pi" }
+    let claude = opts.source == "claude"
+    let source = source_name(opts.source)
     let shell = if codex { "shell" } else { "Bash" }
     let out = "laps  /  $source     ${plural(t.sessions, "session")}    ${t.calls} completed calls    ${t.errors} errors\n"
     if r.detail is .Some(s) {
         out.push("${s.id}  ·  ${s.project}  ·  ${s.started}\n")
     }
-    if codex {
+    if codex || claude {
         out.push("${t.subagents} subagents · ${t.with_calls} sessions with recorded tools · ${t.request_only} with requests only\n")
-        out.push("${t.codex.commands} shell commands · ${t.codex.classified} classified as read-only by Codex\n")
+        if claude { out.push("${t.claude.commands} Bash results · each ends a read-only streak\n") }
+        else { out.push("${t.codex.commands} shell commands · ${t.codex.classified} classified as read-only by Codex\n") }
     } else {
         out.push("${t.results} Pi results, including ${t.wrappers} Codemode wrappers with ${t.nested} completed calls\n")
     }
     if opts.command == "simulate" {
-        print_simulation(mut out, r.thresholds, codex)
+        print_simulation(mut out, r.thresholds, codex || claude)
     } else {
-        if codex {
+        if claude {
+            out.push("\n${t.claude.repeat_ok} successful reruns within 10 calls · ${t.claude.unchanged} unchanged among ${t.claude.compared} comparable pairs\n")
+        } else if codex {
             out.push("\n${t.codex.repeat_ok} repeat successes within 10 calls · ${t.codex.unchanged} unchanged among ${t.codex.compared} comparable pairs\n")
         }
         out.push("\n${t.rereads} repeated requests among ${t.reads} successful file reads\n")
         out.push("${t.identical} identical outputs among ${t.comparable} comparable pairs\n")
         out.push("${t.retries} repeat failures among ${t.failed_bash} failed $shell calls (10-call window)\n")
+        if claude {
+            out.push("${t.claude.recoveries} successful Bash retries after an error (10-call window)\n")
+        }
+        if !r.failure_streaks.is_empty() {
+            out.push("\nConsecutive Bash errors · longest per thread, including different commands\n")
+            for hit in r.failure_streaks {
+                let prefix = hit.id[0..std.num.min(hit.id.len(), 12u64)]
+                let run = hit.run
+                out.push("  ${run.count}×  $prefix  ${hit.project} · lines ${run.first}–${run.last}")
+                if run.requests > 0 { out.push(" · ${plural(run.requests, "assistant message")}") }
+                if run.elapsed_ms >= 0 { out.push(" · ${run.elapsed_ms} ms") }
+                out.push("\n")
+            }
+        }
         if !r.unchanged_shell.is_empty() {
             out.push("\nShell reruns with unchanged output · total per session and one example\n")
             for hit in r.unchanged_shell {
@@ -137,13 +159,18 @@ priv fn render(h: History, opts: Options) -> str {
         }
         print_hits(mut out, "Most repeated reads in one streak", r.repeated)
         print_hits(mut out, "Longest read-only streaks", r.longest)
-        if codex {
+        if claude {
+            out.push("\nA batch is one result record. Repeats match the same command or file range and working directory.\n")
+        } else if codex {
             out.push("\nA batch is one completion. Shell repeats match command and working directory.\n")
         } else { out.push("\nA batch is one Pi result. Repeats match path and range within a streak.\n") }
         if opts.command == "analyse" { out.push("Inspect a session with laps explain ID and the same source flags.\n") }
     }
     print_repetition(mut out, r.consecutive)
-    if codex {
+    if claude {
+        out.push("\nCoverage   ${t.claude.duplicates} duplicate results · ${t.claude.inherited} inherited results excluded\n")
+        out.push("           ${t.claude.unmatched} unmatched results · ${t.unfinished} unfinished requests · ${t.missing_args} missing keys\n")
+    } else if codex {
         out.push("\nCoverage   ${t.codex.fallback} direct results from older logs · ${t.codex.inherited} inherited and ${t.codex.duplicate_items} duplicate items excluded\n")
         out.push("           ${t.missing_args} missing shell keys · ${t.unfinished} unfinished · opaque code wrappers excluded\n")
     } else {
