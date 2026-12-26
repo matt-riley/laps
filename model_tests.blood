@@ -1,0 +1,76 @@
+namespace laps
+
+test "only an identical successful read inside a single read run is repeated" {
+    let t = Tracker { detail: true, line: 5 }
+    observe(mut t, "read", "x", false, false)
+    observe(mut t, "grep", "", false, false)
+    observe(mut t, "read", "x", false, true)
+    observe(mut t, "edit", "", false, true)
+    observe(mut t, "read", "x", false, false)
+    boundary(mut t, "end")
+    assert t.data.rereads == 1
+    assert t.data.runs.len() == 2
+    assert t.data.runs[0].count == 3
+    assert t.data.events[2].previous_line == 5
+}
+
+test "one nudge per run, nested reads and outer results differ" {
+    let s = Session {
+        runs: [Run { count: 50, batches: 1, partial: true, repeats: 3 }, Run { count: 21, batches: 21, next_tool: "write" }],
+        outer_runs: [Run { count: 21 }],
+    }
+    let r = simulate([move s], 20)
+    assert r.runs == 2
+    assert r.sessions == 1
+    assert r.outer_runs == 1
+    assert r.one_batch == 1
+    assert r.partial == 1
+    assert r.with_rereads == 1
+    assert r.followed_by_edit == 1
+}
+
+test "failed commands must match exactly within ten calls and reset on success or edit" {
+    let t = Tracker { detail: true, line: 20 }
+    observe(mut t, "bash", "check", true, false)
+    for i in 0..9u64 { observe(mut t, "ls", "", false, false) }
+    t.line = 40
+    observe(mut t, "bash", "check", true, true)
+    assert t.data.retries == 1
+    assert t.data.first_failure == 20
+    assert t.data.first_retry == 40
+    observe(mut t, "bash", "check", false, true)
+    observe(mut t, "bash", "check", true, true)
+    observe(mut t, "bash", "check ", true, false)
+    observe(mut t, "edit", "", false, true)
+    observe(mut t, "bash", "check", true, true)
+    for i in 0..10u64 { observe(mut t, "ls", "", false, false) }
+    observe(mut t, "bash", "check", true, false)
+    assert t.data.retries == 1
+}
+
+@tag("vm")
+test "random streak lengths agree with the one nudge per run rule" (seed: u64, mut tape: std.Tape) {
+    let t = Tracker {}
+    let threshold = 1u64 + tape.pick(12)
+    let expected = 0u64
+    for i in 0..10u64 {
+        let n = tape.pick(20)
+        if n >= threshold { expected += 1 }
+        for j in 0..n {
+            t.line += 1
+            observe(mut t, "ls", "", false, false)
+        }
+        observe(mut t, "bash", "git status", false, false)
+    }
+    let stats = simulate([move t.data], threshold)
+    assert stats.runs == expected
+}
+
+test "a burst in one batch is distinct from repeated decisions" {
+    let t = Tracker { line: 3 }
+    for i in 0..4u64 { observe(mut t, "read", "one", false, true) }
+    boundary(mut t, "end")
+    let stats = repetition([move t.data], 3, 5)
+    assert stats.runs == 0
+    assert stats.single_batch == 1
+}

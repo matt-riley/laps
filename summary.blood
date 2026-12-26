@@ -1,0 +1,159 @@
+namespace laps
+
+@derive(Copy, std.Json)
+priv struct Threshold {
+    limit: u64,
+    runs: u64 = 0, sessions: u64 = 0, outer_runs: u64 = 0,
+    one_batch: u64 = 0, partial: u64 = 0, with_rereads: u64 = 0,
+    followed_by_edit: u64 = 0,
+}
+
+// Simulations replay the trace as recorded. A matching run can contain
+// multiple complete results and can cross the threshold only once.
+priv fn simulate(sessions: Vec<Session>, limit: u64) -> Threshold {
+    let row = Threshold { limit }
+    for s in sessions {
+        let before = row.runs
+        for run in s.runs {
+            if run.count < limit { continue }
+            row.runs += 1
+            if run.partial { row.partial += 1 }
+            if run.batches == 1 { row.one_batch += 1 }
+            if run.repeats > 0 { row.with_rereads += 1 }
+            if run.next_tool == "edit" || run.next_tool == "write" { row.followed_by_edit += 1 }
+        }
+        if row.runs > before { row.sessions += 1 }
+        for r in s.outer_runs { if r.count >= limit { row.outer_runs += 1 } }
+    }
+    row
+}
+
+@derive(std.Json)
+priv struct Totals {
+    files: u64, skipped: u64, duplicates: u64, filtered: u64, sessions: u64,
+    results: u64 = 0, wrappers: u64 = 0, opaque: u64 = 0,
+    incomplete: u64 = 0, unfinished: u64 = 0, missing_args: u64 = 0,
+    nested: u64 = 0, calls: u64 = 0, errors: u64 = 0,
+    reads: u64 = 0, rereads: u64 = 0, comparable: u64 = 0, identical: u64 = 0,
+    failed_bash: u64 = 0, retries: u64 = 0, invalid: u64 = 0, branches: u64 = 0,
+}
+
+priv fn total(h: History) -> Totals {
+    let t = Totals {
+        files: h.files, skipped: h.skipped, duplicates: h.duplicates,
+        filtered: h.filtered, sessions: h.sessions.len(),
+    }
+    for s in h.sessions {
+        t.results += s.results
+        t.wrappers += s.wrappers
+        t.opaque += s.opaque
+        t.incomplete += s.incomplete
+        t.unfinished += s.unfinished
+        t.missing_args += s.missing_args
+        t.nested += s.nested
+        t.calls += s.calls
+        t.errors += s.errors
+        t.reads += s.reads
+        t.rereads += s.rereads
+        t.comparable += s.comparable
+        t.identical += s.identical
+        t.failed_bash += s.failed_bash
+        t.retries += s.retries
+        t.invalid += s.invalid
+        t.branches += s.branches
+    }
+    t
+}
+
+@derive(std.Json)
+priv struct Hit { id: str, project: str, date: str, run: Run }
+
+priv fn hits(sessions: Vec<Session>, top: u64, by_repeats: bool) -> Vec<Hit> {
+    let rows: Vec<Hit> = []
+    for s in sessions {
+        for r in s.runs {
+            if by_repeats && r.repeats == 0 { continue }
+            let date = if s.started.len() >= 10 { s.started[0..10].clone() } else { "unknown" }
+            rows.push(Hit { id: s.id.clone(), project: s.project.clone(), date, run: r.clone() })
+        }
+    }
+    rows.sort_by { a, b =>
+        if by_repeats && a.run.repeats != b.run.repeats { b.run.repeats.cmp(a.run.repeats) }
+        else if a.run.count != b.run.count { b.run.count.cmp(a.run.count) }
+        else if a.id != b.id { a.id.cmp(b.id) }
+        else { a.run.first.cmp(b.run.first) }
+    }
+    rows.slice(0, std.num.min(rows.len(), top))
+}
+
+@derive(std.Json)
+priv struct Match { id: str, project: str, sequence: Sequence }
+
+@derive(std.Json)
+priv struct Repetition {
+    limit: u64, runs: u64 = 0, sessions: u64 = 0, single_batch: u64 = 0,
+    examples: Vec<Match> = [],
+}
+
+priv fn repetition(sessions: Vec<Session>, limit: u64, top: u64) -> Repetition {
+    let stats = Repetition { limit }
+    let candidates: Vec<Match> = []
+    for s in sessions {
+        let before = stats.runs
+        for sequence in s.sequences {
+            if sequence.count < limit { continue }
+            if sequence.batches < 2 { stats.single_batch += 1; continue }
+            stats.runs += 1
+            candidates.push(Match { id: s.id.clone(), project: s.project.clone(), sequence })
+        }
+        if stats.runs != before { stats.sessions += 1 }
+    }
+    candidates.sort_by { a, b =>
+        if a.sequence.count != b.sequence.count { b.sequence.count.cmp(a.sequence.count) }
+        else if a.id != b.id { a.id.cmp(b.id) }
+        else { a.sequence.first.cmp(b.sequence.first) }
+    }
+    stats.examples = candidates.slice(0, std.num.min(top, candidates.len()))
+    move stats
+}
+
+@derive(std.Json)
+priv struct RetryHit {
+    id: str, project: str, count: u64, previous_line: u64, line: u64,
+}
+
+priv fn retry_hits(sessions: Vec<Session>, top: u64) -> Vec<RetryHit> {
+    let rows: Vec<RetryHit> = []
+    for s in sessions {
+        if s.retries == 0 { continue }
+        rows.push(RetryHit {
+            id: s.id.clone(), project: s.project.clone(), count: s.retries,
+            previous_line: s.first_failure, line: s.first_retry,
+        })
+    }
+    rows.sort_by { a, b =>
+        if a.count != b.count { b.count.cmp(a.count) } else { b.id.cmp(a.id) }
+    }
+    rows.slice(0, std.num.min(top, rows.len()))
+}
+
+@derive(std.Json)
+priv struct Report {
+    totals: Totals, consecutive: Repetition, thresholds: Vec<Threshold> = [],
+    longest: Vec<Hit> = [], repeated: Vec<Hit> = [],
+    repeat_failures: Vec<RetryHit> = [],
+    detail: Option<Session> = .None,
+}
+
+priv fn report(h: History, opts: Options) -> Report {
+    let result = Report { totals: total(h), consecutive: repetition(h.sessions, opts.repeat_limit, opts.top) }
+    if opts.command == "simulate" {
+        for limit in opts.limits { result.thresholds.push(simulate(h.sessions, limit)) }
+    } else {
+        result.repeat_failures = retry_hits(h.sessions, opts.top)
+        result.longest = hits(h.sessions, opts.top, false)
+        result.repeated = hits(h.sessions, opts.top, true)
+        if opts.command == "explain" { result.detail = .Some(h.sessions[0].clone()) }
+    }
+    move result
+}

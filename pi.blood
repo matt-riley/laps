@@ -1,0 +1,173 @@
+namespace laps
+
+priv fn field_text(node: std.json.DocNode, key: str) -> str {
+    let .Some(v) = node.get(key) else { return "" }
+    v.as_str() ?? ""
+}
+
+// Restrict identifiers from log headers and tools before rendering to a terminal.
+priv fn label(value: str) -> str {
+    let out = ""
+    for i in 0..std.num.min(value.len(), 120u64) {
+        let c = value.byte(i)
+        if (c >= 32 && c < 127) { out.push_byte(c) } else { out.push("_") }
+    }
+    out
+}
+
+priv fn range_field(args: std.json.DocNode, key: str) -> str {
+    let .Some(n) = args.get(key) else { return "-" }
+    if n.is_null() { return "-" }
+    let .Some(v) = n.as_u64() else { return "" }
+    "$v"
+}
+
+priv fn call_key(call: std.json.DocNode, tool: str) -> str {
+    if tool != "bash" && tool != "read" { return "" }
+    let .Some(args) = call.get("arguments") else { return "" }
+    if tool == "bash" { return field_text(args, "command") }
+    let path = field_text(args, "path")
+    let offset = range_field(args, "offset")
+    let limit = range_field(args, "limit")
+    if path.is_empty() || offset.is_empty() || limit.is_empty() { return "" }
+    "$offset/$limit/$path"
+}
+
+priv struct Pending { name: str, key: str }
+priv struct Parser {
+    tracker: Tracker = Tracker {},
+    pending: Map<str, Pending> = Map.new(),
+    last: str = "", header: bool = false,
+}
+
+priv fn remember(mut p: Parser, m: std.json.DocNode) {
+    let .Some(content) = m.get("content") else { return }
+    if !content.is_array() { return }
+    let it = content.elems()
+    while it.next(content) is .Some(c) {
+        if !c.is_object() || field_text(c, "type") != "toolCall" { continue }
+        let name = field_text(c, "name")
+        if name != "bash" && name != "read" { continue }
+        let id = field_text(c, "id")
+        if !id.is_empty() {
+            let key = call_key(c, name)
+            p.pending.insert(move id, Pending { name, key })
+        }
+    }
+}
+
+priv fn invalid(mut t: Tracker) {
+    t.data.invalid += 1
+    boundary(mut t, "gap")
+}
+
+priv fn expand(mut t: Tracker, block: std.json.DocNode) {
+    let .Some(items) = block.get("calls") else { invalid(mut t); return }
+    if !items.is_array() { invalid(mut t); return }
+    let complete = if block.get("complete") is .Some(v) { v.as_bool() ?? false } else { false }
+    if !complete {
+        t.data.incomplete += 1
+        boundary(mut t, "incomplete")
+    }
+    let it = items.elems()
+    while it.next(items) is .Some(call) {
+        let name = label(field_text(call, "name"))
+        let status = field_text(call, "status")
+        if status == "unfinished" {
+            t.data.unfinished += 1
+            boundary(mut t, "unfinished")
+        } else if name.is_empty() || (status != "ok" && status != "error") {
+            invalid(mut t)
+        } else {
+            observe(mut t, name, call_key(call, name), status == "error", true)
+            if !complete && reader(name) { t.run.partial = true }
+        }
+    }
+    if !complete { boundary(mut t, "incomplete") }
+    else if items.len() == 0 { boundary(mut t, "empty") }
+}
+
+priv fn result(mut p: Parser, m: std.json.DocNode) {
+    let name = label(field_text(m, "toolName"))
+    if name.is_empty() { invalid(mut p.tracker); return }
+    outer_result(mut p.tracker, name)
+    if name == "codemode" {
+        p.tracker.data.wrappers += 1
+        if m.get("nestedCalls") is .Some(block) && block.is_object() {
+            expand(mut p.tracker, block)
+        } else {
+            p.tracker.data.opaque += 1
+            boundary(mut p.tracker, "opaque")
+        }
+        return
+    }
+    let error = if m.get("isError") is .Some(e) { e.as_bool() ?? false } else { false }
+    let key = ""
+    if p.pending.remove(field_text(m, "toolCallId")) is .Some(item) && item.name == name {
+        key = item.key.clone()
+    }
+    let content = ""
+    if name == "read" && !error && m.get("content") is .Some(value) && !value.is_null() {
+        content = value.encode()
+    }
+    observe(mut p.tracker, name, key, error, false, content)
+}
+
+priv fn record(mut p: Parser, obj: std.json.DocNode) {
+    if !obj.is_object() { invalid(mut p.tracker); return }
+    let kind = field_text(obj, "type")
+    if kind == "session" {
+        if p.header { invalid(mut p.tracker); return }
+        let id = label(field_text(obj, "id"))
+        if id.is_empty() { invalid(mut p.tracker); return }
+        let cwd = field_text(obj, "cwd")
+        p.tracker.data.id = move id
+        p.tracker.data.project = label(std.path.file_name(cwd) ?? "?")
+        p.tracker.data.started = label(field_text(obj, "timestamp"))
+        p.header = true
+        return
+    }
+    if !p.header || kind.is_empty() { invalid(mut p.tracker); return }
+    if !p.last.is_empty() && obj.get("parentId").is_some() && field_text(obj, "parentId") != p.last {
+        p.tracker.data.branches += 1
+        boundary(mut p.tracker, "branch")
+        p.pending.clear()
+    }
+    p.last = field_text(obj, "id")
+    if kind != "message" { return }
+    let .Some(m) = obj.get("message") else { invalid(mut p.tracker); return }
+    match field_text(m, "role") {
+        "assistant" => remember(mut p, m),
+        "toolResult" => {
+            let stamp = field_text(obj, "timestamp")
+            p.tracker.time_ms = if (try std.time.parse_rfc3339(stamp)) is .Ok(t) {
+                t.ns / 1000000i64
+            } else { -1i64 }
+            result(mut p, m)
+        }
+        "user" | "bashExecution" => {
+            // The nudge keeps counting readers across user messages. Don't
+            // count a repeated request across turns as a redundant operation.
+            end_sequence(mut p.tracker)
+            p.tracker.failed.clear()
+            p.tracker.reads.clear()
+        }
+        "" => invalid(mut p.tracker),
+        _ => (),
+    }
+}
+
+priv fn consume(mut p: Parser, mut doc: std.json.Doc, bytes: [u8]) {
+    p.tracker.line += 1
+    if bytes.len == 0 { return }
+    if (try std.json.Doc.parse_bytes_into(mut doc, bytes)).is_err() {
+        invalid(mut p.tracker)
+        return
+    }
+    record(mut p, doc.root())
+}
+
+priv fn complete(move p: Parser) -> Session {
+    boundary(mut p.tracker, "end")
+    move p.tracker.data
+}

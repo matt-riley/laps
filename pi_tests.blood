@@ -1,0 +1,82 @@
+namespace laps
+
+priv fn sample(text: str) -> Session {
+    let p = Parser { tracker: Tracker { detail: true } }
+    let doc = std.json.Doc.new()
+    for line in text.lines() { consume(mut p, mut doc, line) }
+    complete(move p)
+}
+
+test "codemode children replace their wrapper and preserve the result line" {
+    let s = sample("""
+{"type":"session","id":"abc","cwd":"/Users/me/project"}
+{"type":"message","message":{"role":"toolResult","toolName":"codemode","nestedCalls":{"complete":true,"calls":[{"name":"read","status":"ok","arguments":{"path":"a"}},{"name":"read","status":"ok","arguments":{"path":"a"}}]}}}
+""")
+    assert s.project == "project"
+    assert s.results == 1
+    assert s.calls == 2
+    assert s.rereads == 1
+    assert s.outer_runs.is_empty()
+    assert s.events[1].line == 2
+}
+
+test "direct calls join by id and report whether outputs match without copying text into reports" {
+    let s = sample("""
+{"type":"session","id":"abcd","cwd":"/secret/base"}
+{"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","id":"a","name":"read","arguments":{"path":"secret","limit":1}},{"type":"toolCall","id":"b","name":"read","arguments":{"path":"secret","limit":1,"offset":null}},{"type":"toolCall","id":"c","name":"read","arguments":{"path":"secret","limit":1}}]}}
+{"type":"message","timestamp":"2026-10-08T00:00:00Z","message":{"role":"toolResult","toolName":"read","toolCallId":"b","content":[{"type":"text","text":"secret"}]}}
+{"type":"message","timestamp":"2026-10-08T00:00:02Z","message":{"role":"toolResult","toolName":"read","toolCallId":"a","content":[{"type":"text","text":"secret"}]}}
+{"type":"message","timestamp":"2026-10-08T00:00:05Z","message":{"role":"toolResult","toolName":"read","toolCallId":"c","content":[{"type":"text","text":"changed"}]}}
+""")
+    assert s.rereads == 2
+    assert s.comparable == 2
+    assert s.identical == 1
+    assert s.sequences[0].count == 3
+    assert s.sequences[0].elapsed_ms == 5000
+    assert !std.json.encode(s).contains("secret")
+    assert s.events[2].action == "changed output"
+}
+
+test "read range matters and opaque, unfinished and malformed results break a run" {
+    let s = sample("""
+{"type":"session","id":"abc"}
+{"type":"message","message":{"role":"toolResult","toolName":"codemode","nestedCalls":{"complete":false,"calls":[{"name":"read","status":"ok","arguments":{"path":"a","limit":2}},{"name":"read","status":"ok","arguments":{"path":"a","limit":1}},{"name":"read","status":"unfinished"}]}}}
+{"type":"message","message":{"role":"toolResult","toolName":"ls"}}
+{"type":"message","message":{"role":"toolResult","toolName":"codemode"}}
+{"type":"message","message":{"role":"toolResult","toolName":"ls"}}
+{"type":"message"
+{"type":"message","message":{"role":"toolResult","toolName":"ls"}}
+""")
+    assert s.invalid == 1
+    assert s.unfinished == 1
+    assert s.incomplete == 1
+    assert s.runs[0].partial
+    assert s.opaque == 1
+    assert s.calls == 5
+    assert s.rereads == 0
+    assert s.runs.len() == 4
+}
+
+test "user resets repeat detection but a parent jump also interrupts the read-only run" {
+    let s = sample("""
+{"type":"session","id":"abc"}
+{"type":"message","id":"a","message":{"role":"toolResult","toolName":"codemode","nestedCalls":{"complete":true,"calls":[{"name":"read","status":"ok","arguments":{"path":"x"}}]}}}
+{"type":"message","id":"b","parentId":"a","message":{"role":"user"}}
+{"type":"message","id":"c","parentId":"b","message":{"role":"toolResult","toolName":"codemode","nestedCalls":{"complete":true,"calls":[{"name":"read","status":"ok","arguments":{"path":"x"}}]}}}
+{"type":"message","id":"d","parentId":"a","message":{"role":"toolResult","toolName":"ls"}}
+""")
+    assert s.branches == 1
+    assert s.runs.len() == 2
+    assert s.runs[0].count == 2
+    assert s.rereads == 0
+}
+
+test "a missing direct request is counted without guessing a duplicate" {
+    let s = sample("""
+{"type":"session","id":"abc"}
+{"type":"message","message":{"role":"toolResult","toolName":"read"}}
+{"type":"message","message":{"role":"toolResult","toolName":"read"}}
+""")
+    assert s.missing_args == 2
+    assert s.rereads == 0
+}

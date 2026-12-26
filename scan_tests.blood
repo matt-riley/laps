@@ -1,0 +1,26 @@
+namespace laps
+
+test "streaming scan deduplicates by session ID and accepts the last unterminated record" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/logs/sub")?
+        let s = "{\"type\":\"session\",\"id\":\"abc\"}\n{\"type\":\"message\",\"message\":{\"role\":\"toolResult\",\"toolName\":\"ls\"}}"
+        std.sys.write_text("/logs/sub/session.jsonl", s)?
+        let h = scan(Options { roots: ["/logs", "/logs/sub"] })
+        assert h.sessions.len() == 1
+        assert h.duplicates == 1
+        assert h.sessions[0].calls == 1
+    }
+}
+
+test "a long record can cross two input windows" {
+    provide { std.sys.MemFs } {
+        let body = "{\"type\":\"session\",\"id\":\"test\"}\n{\"type\":\"custom\",\"data\":\""
+        for i in 0..34000u64 { body.push("0123456789abcdef") }
+        body.push("\"}\r\n{\"type\":\"message\",\"message\":{\"role\":\"toolResult\",\"toolName\":\"find\"}}\n")
+        std.sys.write_text("/big.jsonl", body)?
+        let s = read_session("/big.jsonl", Options {})?
+        assert s.invalid == 0
+        assert s.calls == 1
+        assert s.runs[0].first == 3
+    }
+}

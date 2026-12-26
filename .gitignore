@@ -1,0 +1,14 @@
+.blood/
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+/laps
+
+# Never add local transcripts or profiling exports.
+*.jsonl
+/reports/
+.DS_Store

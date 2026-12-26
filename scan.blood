@@ -1,0 +1,105 @@
+namespace laps
+
+priv struct Options {
+    command: str = "analyse", prefix: str = "", project: str = "",
+    roots: Vec<str> = [], archive: bool = false, json: bool = false,
+    cutoff: i64 = 0, repeat_limit: u64 = 3, top: u64 = 5, limits: Vec<u64> = [20, 30, 40, 50],
+}
+
+priv struct History {
+    files: u64 = 0, skipped: u64 = 0, duplicates: u64 = 0, filtered: u64 = 0,
+    sessions: Vec<Session> = [], ids: Set<str> = Set.new(),
+}
+
+priv fn selected(s: Session, opts: Options) -> bool {
+    if !s.id.starts_with(opts.prefix) { return false }
+    if !opts.project.is_empty() && opts.project != s.project { return false }
+    if opts.cutoff != 0 {
+        let .Ok(start) = try std.time.parse_rfc3339(s.started) else { return false }
+        if start.ns < opts.cutoff { return false }
+    }
+    true
+}
+
+// Snapshot length at open. A final record without a newline is still parsed.
+// Drop oversized records at their next newline so later data remains usable.
+priv fn read_session(path: str, opts: Options) -> Session
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let stat = std.sys.Fs.stat_fd(fd)?
+    if stat.kind != .File { return Session {} }
+    let p = Parser { tracker: Tracker { detail: opts.command == "explain" } }
+    let doc = std.json.Doc.new()
+    let buf = std.bytes.Bytes.with_capacity(262144)
+    let tail = std.bytes.Bytes.new()
+    let offset = 0u64
+    let dropping = false
+    while offset < stat.len {
+        buf.clear()
+        let n = std.sys.Fs.read_at(fd, offset, std.num.min(262144u64, stat.len - offset), mut buf)?
+        if n == 0 { invalid(mut p.tracker); break }
+        offset += n
+        let bytes = buf.view_of()
+        let at = 0u64
+        while at < n {
+            let nl = std.bytes.find_byte(bytes, at, n, 10)
+            if tail.len() + (nl - at) > 33554432 { dropping = true }
+            let end = nl < n || offset == stat.len
+            if dropping {
+                if end {
+                    p.tracker.line += 1
+                    invalid(mut p.tracker)
+                    tail.clear()
+                    dropping = false
+                }
+            } else if !end || !tail.is_empty() {
+                tail.push_bytes(bytes[at..nl])
+                if end {
+                    consume(mut p, mut doc, tail.view_of())
+                    tail.clear()
+                }
+            } else { consume(mut p, mut doc, bytes[at..nl]) }
+            if p.header && p.tracker.line == 1 && !selected(p.tracker.data, opts) {
+                return complete(move p)
+            }
+            at = nl + 1
+        }
+    }
+    complete(move p)
+}
+
+priv fn collect(root: str, mut files: Vec<str>, mut skipped: u64)
+    needs { std.sys.Fs } {
+    let stack: Vec<str> = [root.clone()]
+    while !stack.is_empty() {
+        let path = stack.pop() ?? ""
+        let .Ok(meta) = try std.sys.Fs.lstat(path) else { skipped += 1; continue }
+        if meta.kind == .File { files.push(move path); continue }
+        if meta.kind != .Dir { skipped += 1; continue }
+        let .Ok(entries) = try std.sys.Fs.list(path) else { skipped += 1; continue }
+        for e in entries {
+            if e.kind == .Dir || (e.kind == .File && e.name.ends_with(".jsonl")) {
+                stack.push(std.path.join(path, e.name))
+            }
+        }
+    }
+}
+
+priv fn scan(opts: Options) -> History needs { std.sys.Fs } {
+    let h = History {}
+    for root in opts.roots {
+        let files: Vec<str> = []
+        collect(root, mut files, mut h.skipped)
+        files.sort()
+        for path in files {
+            h.files += 1
+            let .Ok(s) = try read_session(path, opts) else { h.skipped += 1; continue }
+            if s.id.is_empty() { h.skipped += 1; continue }
+            if !selected(s, opts) { h.filtered += 1; continue }
+            if !h.ids.insert(s.id.clone()) { h.duplicates += 1; continue }
+            h.sessions.push(move s)
+        }
+    }
+    move h
+}

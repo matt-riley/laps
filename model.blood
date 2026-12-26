@@ -1,0 +1,171 @@
+namespace laps
+
+// Mirror the static allowlist in Pi's diagnosis-nudge. A shell command can
+// mutate state even when its name or first few words suggest a read.
+priv fn reader(name: str) -> bool {
+    match name {
+        "read" | "grep" | "find" | "ls" | "repo_map" | "code_search" |
+        "file_outline" | "find_definition" | "read_relevant" | "skill_select" |
+        "lore_recall" | "lore_search" | "tool_search" | "terminal_read" |
+        "terminal_list" => true,
+        _ => false,
+    }
+}
+
+@derive(std.Json)
+priv struct Run {
+    first: u64 = 0, last: u64 = 0, count: u64 = 0,
+    batches: u64 = 0, partial: bool = false, repeats: u64 = 0, next_tool: str = "",
+}
+
+@derive(Copy, std.Json)
+priv struct Sequence {
+    first: u64 = 0, last: u64 = 0, count: u64 = 0, batches: u64 = 0,
+    identical: u64 = 0, elapsed_ms: i64 = -1,
+}
+
+@derive(std.Json)
+priv struct Event {
+    line: u64, time_ms: i64, tool: str, status: str, nested: bool,
+    previous_line: u64 = 0, action: str = "",
+}
+
+@derive(std.Json)
+priv struct Session {
+    id: str = "", project: str = "", started: str = "",
+    results: u64 = 0, wrappers: u64 = 0, opaque: u64 = 0,
+    incomplete: u64 = 0, unfinished: u64 = 0, missing_args: u64 = 0,
+    nested: u64 = 0, calls: u64 = 0, errors: u64 = 0,
+    reads: u64 = 0, rereads: u64 = 0, comparable: u64 = 0, identical: u64 = 0,
+    failed_bash: u64 = 0, retries: u64 = 0,
+    first_failure: u64 = 0, first_retry: u64 = 0,
+    invalid: u64 = 0, branches: u64 = 0,
+    sequences: Vec<Sequence> = [],
+    runs: Vec<Run> = [], outer_runs: Vec<Run> = [], events: Vec<Event> = [],
+}
+
+@derive(Copy)
+priv struct Failure { index: u64, line: u64 }
+
+priv struct Seen { line: u64, content: str }
+
+priv struct Tracker {
+    data: Session = Session {},
+    detail: bool = false, line: u64 = 0, time_ms: i64 = -1,
+    previous_key: str = "", chain: Sequence = Sequence {}, started_ms: i64 = -1,
+    run: Run = Run {}, outer: Run = Run {},
+    reads: Map<str, Seen> = Map.new(), failed: Map<str, Failure> = Map.new(),
+}
+
+priv fn finish(mut run: Run, mut runs: Vec<Run>, name: str) {
+    if run.count == 0 { return }
+    run.next_tool = name.clone()
+    runs.push(std.mem.replace(mut run, Run {}))
+}
+
+priv fn extend(mut run: Run, line: u64) {
+    if run.count == 0 { run.first = line }
+    if run.last != line || run.count == 0 { run.batches += 1 }
+    run.last = line
+    run.count += 1
+}
+
+priv fn end_sequence(mut t: Tracker) {
+    if t.chain.count >= 2 { t.data.sequences.push(t.chain) }
+    t.chain = Sequence {}
+    t.previous_key = ""
+}
+
+priv fn consecutive(mut t: Tracker, key: str, identical: bool) {
+    if t.previous_key != key {
+        end_sequence(mut t)
+        t.previous_key = key.clone()
+        t.started_ms = t.time_ms
+        t.chain.first = t.line
+    }
+    if t.chain.last != t.line || t.chain.count == 0 { t.chain.batches += 1 }
+    t.chain.last = t.line
+    t.chain.count += 1
+    if identical && t.chain.count > 1 { t.chain.identical += 1 }
+    t.chain.elapsed_ms = if t.started_ms >= 0 && t.time_ms >= t.started_ms {
+        t.time_ms - t.started_ms
+    } else { -1i64 }
+}
+
+priv fn boundary(mut t: Tracker, reason: str) {
+    end_sequence(mut t)
+    finish(mut t.run, mut t.data.runs, reason)
+    finish(mut t.outer, mut t.data.outer_runs, reason)
+    t.reads.clear()
+    t.failed.clear()
+}
+
+priv fn outer_result(mut t: Tracker, name: str) {
+    t.data.results += 1
+    if reader(name) { extend(mut t.outer, t.line) }
+    else { finish(mut t.outer, mut t.data.outer_runs, name) }
+}
+
+// Keys only live inside the scanner. Reports contain line numbers, never
+// command lines, arguments, file contents, messages or tool output.
+priv fn observe(mut t: Tracker, name: str, key: str, error: bool, nested: bool, content: str = "") {
+    t.data.calls += 1
+    if nested { t.data.nested += 1 }
+    if error { t.data.errors += 1 }
+    let prior = 0u64
+    let action = ""
+    if reader(name) {
+        extend(mut t.run, t.line)
+        if name == "read" && !error {
+            t.data.reads += 1
+            if !key.is_empty() {
+                if t.reads.get_view(key) is .Some(prev) {
+                    t.run.repeats += 1
+                    t.data.rereads += 1
+                    prior = prev.line
+                    action = "reread"
+                    if !content.is_empty() && !prev.content.is_empty() {
+                        t.data.comparable += 1
+                        if content == prev.content {
+                            t.data.identical += 1
+                            action = "same output"
+                        } else { action = "changed output" }
+                    }
+                }
+                t.reads.insert(key.clone(), Seen { line: t.line, content: content.clone() })
+            } else { t.data.missing_args += 1 }
+        }
+    } else {
+        finish(mut t.run, mut t.data.runs, name)
+        t.reads.clear()
+    }
+    if name == "read" && !error && !key.is_empty() {
+        consecutive(mut t, key, action == "same output")
+    } else { end_sequence(mut t) }
+    if name == "edit" || name == "write" { t.failed.clear() }
+    if name == "bash" {
+        if error { t.data.failed_bash += 1 }
+        if key.is_empty() {
+            t.data.missing_args += 1
+            t.failed.clear()
+        } else if error {
+            if t.failed.lookup(key) is .Some(prev) && t.data.calls - prev.index <= 10 {
+                if t.data.retries == 0 {
+                    t.data.first_failure = prev.line
+                    t.data.first_retry = t.line
+                }
+                t.data.retries += 1
+                prior = prev.line
+                action = "failed again"
+            }
+            t.failed.insert(key.clone(), Failure { index: t.data.calls, line: t.line })
+        } else { let _ = t.failed.remove(key) }
+    }
+    if t.detail {
+        let status = if error { "error" } else { "ok" }
+        t.data.events.push(Event {
+            line: t.line, time_ms: t.time_ms, tool: name.clone(), status, nested,
+            previous_line: prior, action,
+        })
+    }
+}

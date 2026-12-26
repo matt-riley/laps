@@ -1,0 +1,33 @@
+name: Homebrew
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: homebrew-laps
+  cancel-in-progress: false
+
+jobs:
+  homebrew:
+    name: Update homebrew tap
+    if: startsWith(github.ref, 'refs/tags/v')
+    uses: matt-riley/matt-riley-ci/.github/workflows/homebrew-formula.yml@73f1684bb6cf66addb5e70c3985271385ef83468 # v4.3.1
+    with:
+      tag: ${{ github.ref_name }}
+      tap-repo: matt-riley/homebrew-tools
+      formula-name: laps
+      class-name: Laps
+      desc: Profile Pi coding sessions and replay read-only thresholds
+      homepage: https://github.com/matt-riley/laps
+      license: GPL-3.0-only
+      binary: laps
+      archive-x86_64-macos: laps_darwin_amd64.tar.gz
+      archive-aarch64-macos: laps_darwin_arm64.tar.gz
+      archive-x86_64-linux: laps_linux_amd64.tar.gz
+      archive-aarch64-linux: laps_linux_arm64.tar.gz
+      tap-app-id: ${{ vars.APP_ID }}
+    secrets:
+      private-key: ${{ secrets.PRIVATE_KEY }}

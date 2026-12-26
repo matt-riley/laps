@@ -1,0 +1,138 @@
+name: CI and release
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}:${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux_amd64
+            runner: ubuntu-24.04
+          - target: linux_arm64
+            runner: ubuntu-24.04-arm
+          - target: darwin_arm64
+            runner: macos-latest
+          - target: darwin_amd64
+            runner: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@08ae2a091c038e1e05ec6f5115dc5c69d5a2a6b8 # v5
+        with:
+          github_token: ${{ github.token }}
+      - name: Check and test
+        if: matrix.target != 'darwin_amd64'
+        run: |
+          blood --version
+          blood check
+          blood lint
+          blood test
+          blood test --tag vm --engine vm --seeds 256
+          blood test --release --skip-tag vm
+      - name: Build and package
+        env:
+          TARGET: ${{ matrix.target }}
+          BLOOD_CPU: generic
+        run: |
+          set -euo pipefail
+          mkdir -p dist/notices
+          if [[ "$TARGET" == darwin_amd64 ]]; then
+            # The default sharded build produces invalid x86_64 Mach-O relocations in Blood 0.0.23.
+            blood build --release --target x86_64-apple-darwin --lto full -o dist/laps
+            lipo -verify_arch x86_64 dist/laps
+          else
+            blood build --release -o dist/laps
+            bash scripts/smoke.sh dist/laps
+          fi
+          cp README.md LICENSE dist/
+          compiler="$(dirname "$(mise which blood)")"
+          cp "$compiler"/{LICENSE,THIRD-PARTY-NOTICES.md,UNICODE-LICENSE.txt} dist/notices/
+          COPYFILE_DISABLE=1 tar -czf "laps_$TARGET.tar.gz" -C dist laps LICENSE README.md notices
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: laps-${{ matrix.target }}
+          path: laps_*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  intel:
+    name: Smoke test Intel Mac
+    needs: build
+    runs-on: macos-15-intel
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: laps-darwin_amd64
+      - run: |
+          tar -xzf laps_darwin_amd64.tar.gz laps
+          bash scripts/smoke.sh ./laps
+
+  release-please:
+    needs: intel
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    uses: matt-riley/matt-riley-ci/.github/workflows/release-please.yml@73f1684bb6cf66addb5e70c3985271385ef83468 # v4.3.1
+    with:
+      config-file: release-please-config.json
+      manifest-file: .release-please-manifest.json
+
+  publish:
+    needs: release-please
+    if: needs.release-please.outputs.release_created == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.release-please.outputs.tag_name }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: laps-*
+          merge-multiple: true
+          path: dist
+      - name: Verify tag and publish all four archives
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)" = "$GITHUB_SHA"
+          test "$(gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = true
+          version="$(gh api "repos/$GITHUB_REPOSITORY/contents/version.txt?ref=$TAG" -H 'Accept: application/vnd.github.raw+json')"
+          test "v$version" = "$TAG"
+          for file in laps_{darwin,linux}_{amd64,arm64}.tar.gz; do
+            test -s "$file"
+            tar -tzf "$file" laps
+          done
+          sha256sum ./*.tar.gz > checksums.txt
+          gh release upload "$TAG" -R "$GITHUB_REPOSITORY" ./*.tar.gz checksums.txt --clobber
+          gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --draft=false
+      # Publications via GITHUB_TOKEN do not start a release-event workflow.
+      - name: Run the tap publisher at the published tag
+        run: gh workflow run homebrew.yml --repo "$GITHUB_REPOSITORY" --ref "$TAG"

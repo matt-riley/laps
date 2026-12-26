@@ -1,0 +1,114 @@
+namespace laps
+
+priv fn plural(n: u64, noun: str) -> str {
+    if n == 1 { "1 $noun" } else { "$n ${noun}s" }
+}
+
+priv fn number(mut out: str, n: u64, width: u64) {
+    std.text.push_pad_start(mut out, "$n", width, std.text.Char(32))
+}
+
+priv fn print_hits(mut out: str, title: str, rows: Vec<Hit>) {
+    if rows.is_empty() { return }
+    out.push("\n$title\n")
+    out.push("  Calls  Batches  Rereads  Next                Session       Date        Project · lines\n")
+    for hit in rows {
+        let r = hit.run
+        number(mut out, r.count, 7)
+        number(mut out, r.batches, 9)
+        number(mut out, r.repeats, 9)
+        out.push("  ")
+        std.text.push_pad_end(mut out, r.next_tool, 20, std.text.Char(32))
+        let prefix = hit.id[0..std.num.min(hit.id.len(), 12u64)]
+        out.push("$prefix  ${hit.date}  ${hit.project} · ${r.first}")
+        if r.last != r.first { out.push("–${r.last}") }
+        if r.partial { out.push(" (partial)") }
+        out.push("\n")
+    }
+}
+
+priv fn print_simulation(mut out: str, rows: Vec<Threshold>) {
+    out.push("\nRead-only streaks reaching each limit\n")
+    out.push("  Limit   Runs  Sessions  One batch  Partial  Rereads  Edit next  Outer only\n")
+    for r in rows {
+        number(mut out, r.limit, 7)
+        number(mut out, r.runs, 7)
+        number(mut out, r.sessions, 10)
+        number(mut out, r.one_batch, 11)
+        number(mut out, r.partial, 9)
+        number(mut out, r.with_rereads, 9)
+        number(mut out, r.followed_by_edit, 11)
+        number(mut out, r.outer_runs, 12)
+        out.push("\n")
+    }
+    out.push("\nOne alert per run. A batch is one tool result in the Pi log.\n")
+    out.push("Rereads counts runs containing a repeat. Edit next includes write.\n")
+    out.push("Outer only counts runs with Codemode left unexpanded. Columns can overlap.\n")
+}
+
+priv fn print_repetition(mut out: str, stats: Repetition) {
+    out.push("\nSame read ${stats.limit}+ times in a row across multiple batches\n")
+    out.push("${plural(stats.runs, "sequence")} in ${plural(stats.sessions, "session")} · ${stats.single_batch} single-batch sequences excluded\n")
+    for item in stats.examples {
+        let r = item.sequence
+        let prefix = item.id[0..std.num.min(item.id.len(), 12u64)]
+        out.push("  ${r.count}×  $prefix  ${item.project} · lines ${r.first}–${r.last}")
+        if r.elapsed_ms >= 0 { out.push(" · ${r.elapsed_ms} ms") }
+        if r.identical == r.count - 1 { out.push(" · identical output") }
+        out.push("\n")
+    }
+}
+
+priv fn timeline(mut out: str, events: Vec<Event>) {
+    out.push("\nTimeline · JSONL line, tool, outcome   (+ nested call)\n")
+    let i = 0u64
+    while i < events.len() {
+        let e = events[i]
+        let j = i + 1
+        while j < events.len() && e.action.is_empty() && events[j].action.is_empty()
+            && events[j].tool == e.tool && events[j].line == e.line
+            && events[j].status == e.status { j += 1 }
+        number(mut out, e.line, 7)
+        let sign = if e.nested { "+" } else { " " }
+        out.push("  $sign ${e.tool}  ${e.status}")
+        if j - i > 1 { out.push(" × ${j - i}") }
+        if !e.action.is_empty() { out.push("  · ${e.action} (previous line ${e.previous_line})") }
+        out.push("\n")
+        i = j
+    }
+}
+
+priv fn render(h: History, opts: Options) -> str {
+    let r = report(h, opts)
+    if opts.json { return "${std.json.encode(r)}\n" }
+    let t = r.totals
+    let out = "laps  /  Pi     ${plural(t.sessions, "session")}    ${t.calls} completed calls    ${t.errors} errors\n"
+    if r.detail is .Some(s) {
+        out.push("${s.id}  ·  ${s.project}  ·  ${s.started}\n")
+    }
+    out.push("${t.results} Pi results, including ${t.wrappers} Codemode wrappers with ${t.nested} completed calls\n")
+    if opts.command == "simulate" {
+        print_simulation(mut out, r.thresholds)
+    } else {
+        out.push("\n${t.rereads} repeated requests among ${t.reads} successful file reads\n")
+        out.push("${t.identical} identical outputs among ${t.comparable} comparable pairs\n")
+        out.push("${t.retries} repeat failures among ${t.failed_bash} failed Bash calls (10-call window)\n")
+        if !r.repeat_failures.is_empty() {
+            out.push("\nRepeated Bash failures · first matching pair per session\n")
+            for pair in r.repeat_failures {
+                let prefix = pair.id[0..std.num.min(pair.id.len(), 12u64)]
+                out.push("  ${pair.count}×  $prefix  ${pair.project} · lines ${pair.previous_line} → ${pair.line}\n")
+            }
+        }
+        print_hits(mut out, "Most repeated reads in one streak", r.repeated)
+        print_hits(mut out, "Longest read-only streaks", r.longest)
+        out.push("\nA batch is one Pi result. Repeats match path and range within a streak.\n")
+        if opts.command == "analyse" { out.push("Inspect a session with laps explain ID and the same source flags.\n") }
+    }
+    print_repetition(mut out, r.consecutive)
+    out.push("\nCoverage   ${t.opaque} opaque wrappers · ${t.incomplete} partial · ${t.unfinished} unfinished calls\n")
+    out.push("           ${t.missing_args} missing read/bash keys · ${t.branches} branch changes\n")
+    out.push("Input      ${t.files} files · ${t.filtered} filtered · ${t.duplicates} duplicate IDs · ${t.skipped} skipped · ${t.invalid} invalid records\n")
+    if r.detail is .Some(s) { timeline(mut out, s.events) }
+    move out
+}
