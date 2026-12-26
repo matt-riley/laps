@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.1](https://github.com/matt-riley/laps/compare/v0.1.0...v0.1.1) (2026-12-26)
+
+
+### Features
+
+* profile Codex sessions and flag unchanged shell reruns ([ea0f080](https://github.com/matt-riley/laps/commit/ea0f08058f38426d9f89cdef55f96bb0a5feba75))
+
 ## 0.1.0 (2026-12-26)
 
 
