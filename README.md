@@ -105,11 +105,31 @@ laps recommend --source pi --repeat-limit 4 --json
 ```
 
 `recommend` runs deterministic rules locally. It never calls a model, runs
-a command from a log or changes your configuration. Each suggestion includes
-a count, the affected sessions and an example per source. Use `laps explain ID`
-with the example's individual `--source` and the same archive and root settings.
-The example spans the first and last relevant results in the selected session.
-Intervening lines can include unrelated work.
+a command from a log or changes your configuration. Each finding shows
+the evidence, where to make a change, what to try and how to verify it.
+All instructions come from fixed templates. For example, a failed zsh loop
+using `path` can suggest using `file_path` instead. To verify that fix, check
+that `command -v tail` gives the same answer before, during and after the loop.
+
+Use `laps explain ID` with the example's individual `--source` and the original
+archive and root settings. For each source Laps prefers a recent example,
+then the highest match count, breaking ties by session ID. The span can
+include unrelated work. After a change, repeat the scan with
+`--since YYYY-MM-DD` and the same project and source filters. Compare similar
+tasks and check coverage. A rule can disappear when it falls below threshold.
+
+Recent sessions started in the last 30 days, within the selected history.
+Laps ranks findings by decision, then by recent session and match counts,
+evidence level, total count and rule name. A large historical incident can
+therefore appear below a smaller recurring problem.
+
+| Decision | How to use it |
+| --- | --- |
+| Change | Try the proposed fix on the affected agent or project. Recurrence on separate dates strengthens the case for persistent guidance. A single zsh loop can be corrected locally. |
+| Review | Inspect the example. Calls may be intentional, dates unreliable or several sessions part of a single day's test. |
+| Monitor | At most one recent session per source. Wait for a repeat before adding a standing rule. |
+| Recheck on next use | An affected source has no recent sessions with calls. There is too little activity to judge the fix. |
+| No change | No qualifying recurrence despite recent activity on every affected source. Save the proposed action for a recurrence. |
 
 Pi remains the default. Both `recommend` and `waste` accept `--source all`.
 They scan the installed sources in turn and report coverage
@@ -123,24 +143,38 @@ source so Laps knows which format to read.
 | `github_checks` | At least three successful GitHub status reruns with identical captured output in a session. |
 | `pending_checks` | At least three recognised `gh pr checks` results with exit 8 in a session. |
 | `workspace_id` | At least three MCP errors reporting a missing workspace ID across the selected history. |
-| `missing_command` | At least three failed shell calls containing a command-not-found diagnostic across the selected history. Different commands can contribute. |
-| `identical_reads` | At least three consecutive matching reads across multiple results, with identical captured content throughout. Set `--repeat-limit` to change the minimum. Counts include the first read of each sequence. The example is the longest sequence. |
+| `zsh_path` | A failed Codex zsh invocation with a literal `for path in` loop and a zsh command lookup failure. Verify the cause in a fresh shell. |
+| `missing_tsc` | At least three failed shell calls with a recognised missing `tsc` diagnostic. Check for intentional test fixtures first. |
+| `missing_command` | At least three other failed calls with a command-not-found diagnostic. Different commands can contribute. |
+| `identical_reads` | At least three consecutive matching reads across multiple results, with identical captured content throughout. Set `--repeat-limit` to change the minimum. Counts include the first read of each sequence. The example is the longest sequence in the selected session. |
 | `unchanged_shell` | At least five other unchanged shell reruns in a session, excluding file reads. |
 | `batch_errors` | A session's longest shell error streak has at least four errors with one or two recorded assistant message IDs. |
-| `repeat_failure` | At least three repeat shell failures in a session, each across distinct result lines or rows. |
+| `file_probe` | At least three Codex retries in one session beginning with `test -s` and returning exit 1 with no captured output. A later part of the command could have failed. |
+| `repeat_failure` | At least three other repeat shell failures in a session, each across distinct result lines or rows. |
 
-The first five rules are direct matches. The last three are prompts for
-review. Within each group, larger counts sort first, with rule names breaking
-ties. The counts use different units and do not estimate time, money or
-avoidable work. `--top` limits the combined list to five by default.
-`--json` includes the full number of matched rules before limiting, per-source
-coverage, a `partial` flag and the ranked `recommendations` array.
+The last four patterns need interpretation. The remaining rules match
+specific diagnostics or repeated results. The evidence level (`direct` or
+`review`) is separate from the decision about whether to act now.
+
+`--top` limits the combined list to five by default. `--json` includes
+`matched` before limiting, per-source coverage, `partial`, the scan clock
+(`as_of_ms`), `recent_days` and ranked `recommendations`. Each row includes
+`decision`, `reason`, `owner`, `action`, `verification`, `recent_count`,
+`recent_sessions`, `undated_sessions`, `repeat_calls` and source examples.
+
+For successful unchanged shell results and identical read sequences,
+`impact` uses the waste estimator above on matching repeats only. It excludes
+initial reads, same-record repeats and detected truncated previews. The
+default scenario uses 4 bytes/token and USD 1 per million input tokens.
+Time coverage varies. Estimates cover the full filtered history and can
+include useful verification. When there are no measurable repeats, including
+for failures, Laps leaves the impact unknown.
 
 Shell repeats use the source's ten-call window. Where command metadata
 is available, Laps recognises literal GitHub CLI check, run and selected
 Actions API queries. It does not interpret scripts. Error rules depend on
 recorded diagnostics, which can be missing, shortened or quoted by tools.
-Three missing-command errors or pending checks in one session suppress its
+Three occurrences of the same lookup rule or pending checks in a session suppress its
 generic failure advice. A qualifying batch also takes precedence over
 generic retries. Long read streaks alone generate no advice. Use `simulate`
 to see how a proposed threshold would have behaved.

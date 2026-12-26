@@ -68,7 +68,7 @@ priv fn codex_tool(mut t: Tracker, item: std.json.DocNode, kind: str) {
         if t.measuring {
             t.preview = flag_value(item, "truncated") || output.contains("... command output truncated for persistence ...")
         }
-        let check = if t.advising || t.measuring { codex_check(item) } else { Check.Other }
+        let check = if t.advising || t.measuring { codex_check(item, exit) } else { Check.Other }
         if t.advising && error { shell_issue(mut t, check, exit, field_text(item, "aggregated_output")) }
         codex_command(mut t, command_kind(item), command_key(item), error, output, check)
         return

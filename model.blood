@@ -124,7 +124,8 @@ priv fn outer_result(mut t: Tracker, name: str) {
 
 // Keys only live inside the scanner. Reports contain line numbers, never
 // command lines, arguments, file contents, messages or tool output.
-priv fn observe(mut t: Tracker, name: str, key: str, error: bool, nested: bool, content: str = "", shell: bool = false, readonly: bool = false) {
+priv fn observe(mut t: Tracker, name: str, key: str, error: bool, nested: bool, content: str = "", shell: bool = false, readonly: bool = false,
+    retry_rule: str = "repeat_failure") {
     t.data.calls += 1
     if nested { t.data.nested += 1 }
     if error { t.data.errors += 1 }
@@ -180,7 +181,7 @@ priv fn observe(mut t: Tracker, name: str, key: str, error: bool, nested: bool, 
                     t.data.first_failure = prev.line
                     t.data.first_retry = t.line
                 }
-                if t.advising && prev.line != t.line { signal(mut t, "repeat_failure", prev.line) }
+                if t.advising && prev.line != t.line { signal(mut t, retry_rule, prev.line) }
                 t.data.retries += 1
                 prior = prev.line
                 action = "failed again"

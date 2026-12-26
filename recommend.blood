@@ -3,6 +3,8 @@ namespace laps
 @derive(std.Json)
 priv struct Coverage {
     source: str, files: u64, sessions: u64, with_calls: u64, calls: u64,
+    @std.Json(omit_empty)
+    recent_with_calls: Option<u64> = .None,
     skipped: u64, invalid: u64, filtered: u64, duplicates: u64,
 }
 
@@ -14,35 +16,33 @@ priv struct Example {
 @derive(std.Json)
 priv struct SourceEvidence {
     source: str, sessions: u64, count: u64, example: Example,
+    multiple_recent_days: bool = false,
+    recent_count: u64 = 0, recent_sessions: u64 = 0, undated_sessions: u64 = 0,
 }
 
 @derive(std.Json)
 priv struct Recommendation {
     rule: str, level: str, action: str, unit: str,
-    count: u64, sessions: u64, sources: Vec<SourceEvidence>,
+    owner: str, verification: str, decision: str = "", reason: str = "",
+    count: u64, sessions: u64 = 0, sources: Vec<SourceEvidence> = [],
+    recent_count: u64 = 0, recent_sessions: u64 = 0, undated_sessions: u64 = 0,
+    repeat_calls: u64 = 0,
+    @std.Json(omit_empty)
+    impact: Option<Estimate> = .None,
 }
 
 @derive(std.Json)
 priv struct Advice {
-    source: str, repeat_limit: u64 = 3, coverage: Vec<Coverage> = [], partial: bool = false,
+    source: str, as_of_ms: i64 = 0, recent_days: u64 = RECENT_DAYS,
+    repeat_limit: u64 = 3, coverage: Vec<Coverage> = [], partial: bool = false,
     matched: u64 = 0, recommendations: Vec<Recommendation> = [],
-}
-
-priv fn action_for(rule: str) -> str {
-    match rule {
-        "github_checks" => "Use gh run watch or gh pr checks --watch for CI. Increase the interval if you need to poll.",
-        "pending_checks" => "Treat exit 8 from gh pr checks as pending. Wait with gh pr checks --watch before retrying.",
-        "workspace_id" => "Resolve the workspace once and pass workspace_id to dependent MCP calls.",
-        "missing_command" => "Run command -v TOOL in the agent shell before batching work. Check PATH and project dependencies.",
-        "identical_reads" => "Reuse the last result if the file is unchanged. Consider a reminder after consecutive identical reads.",
-        "unchanged_shell" => "Check whether these reruns are polling. If so, wait for a change or back off between checks.",
-        "batch_errors" => "Test one representative command and its prerequisites before launching the rest of a batch.",
-        _ => "Check the first exit status before retrying. If the failure was unexpected, change one input or prerequisite.",
-    }
 }
 
 priv fn unit_for(rule: str) -> str {
     match rule {
+        "missing_tsc" => "shell failures reporting a missing TypeScript compiler (tsc)",
+        "file_probe" => "silent exit-1 retries of shell commands starting with test -s",
+        "zsh_path" => "zsh path loops with a command lookup failure",
         "github_checks" => "unchanged GitHub status reruns",
         "pending_checks" => "PR checks with exit 8",
         "workspace_id" => "MCP errors reporting a missing workspace_id",
@@ -55,60 +55,121 @@ priv fn unit_for(rule: str) -> str {
 }
 
 priv fn review_rule(rule: str) -> bool {
-    rule == "batch_errors" || rule == "repeat_failure" || rule == "unchanged_shell"
+    rule == "batch_errors" || rule == "repeat_failure" || rule == "unchanged_shell" || rule == "file_probe"
 }
 
-// Aggregate each rule at most once per session. Use the strongest session
-// as the example, with stable ID tie-breaking regardless of traversal order.
-priv fn add_advice(mut report: Advice, source: str, s: Session, evidence: Signal, count: u64) {
+priv fn qualifying_read(seq: Sequence, limit: u64) -> bool {
+    seq.batches >= 2 && seq.count >= limit && seq.identical == seq.count - 1
+}
+
+// Apply the waste estimator only to the evidence behind this rule. A
+// session may also contain unrelated reads, shell reruns and previews.
+priv fn add_impact(mut row: Recommendation, s: Session, limit: u64) {
+    if row.rule != "identical_reads" && row.rule != "unchanged_shell" && row.rule != "github_checks" { return }
+    let total = std.mem.take(mut row.impact) ?? Estimate {}
+    let next = 0u64
+    for d in s.duplicates {
+        if d.preview { continue }
+        if d.read {
+            if row.rule != "identical_reads" { continue }
+            while next < s.sequences.len() && s.sequences[next].last < d.line { next += 1 }
+            if next >= s.sequences.len() { continue }
+            let seq = s.sequences[next]
+            if !qualifying_read(seq, limit) || d.previous_line < seq.first || d.line <= seq.first { continue }
+        } else if row.rule == "identical_reads" || d.github != (row.rule == "github_checks") { continue }
+        tally_duplicate(mut total, d)
+    }
+    if total.repeats > 0 {
+        price(mut total, Options {})
+        row.impact = .Some(move total)
+    }
+}
+
+// Prefer the strongest recent example, then the strongest historical one.
+// Break ties by ID so discovery order cannot change the evidence.
+priv fn include_example(mut row: Recommendation, source: str, age: Age, move example: Example, count: u64, repeats: u64) {
+    row.sessions += 1
+    row.count += count
+    row.repeat_calls += repeats
+    let recent = if age is .Recent { 1u64 } else { 0u64 }
+    let undated = if age is .Unknown { 1u64 } else { 0u64 }
+    for group in mut row.sources {
+        if group.source != source { continue }
+        if recent > 0 && group.recent_sessions > 0 && example.started[0..10] != group.example.started[0..10] {
+            group.multiple_recent_days = true
+        }
+        let stronger = example.count > group.example.count || (example.count == group.example.count && example.id < group.example.id)
+        if (recent > 0 && group.recent_sessions == 0) || ((recent > 0) == (group.recent_sessions > 0) && stronger) {
+            group.example = move example
+        }
+        group.sessions += 1
+        group.count += count
+        group.recent_sessions += recent
+        group.recent_count += count * recent
+        group.undated_sessions += undated
+        return
+    }
+    row.sources.push(SourceEvidence {
+        source: source.clone(), count, sessions: 1, example,
+        recent_sessions: recent, recent_count: count * recent, undated_sessions: undated,
+    })
+}
+
+priv fn add_advice(mut report: Advice, source: str, s: Session, evidence: Signal, count: u64, initial_reads: u64 = 0) {
     let rule = evidence.rule
+    let age = session_age(s.started, report.as_of_ms)
+    let limit = report.repeat_limit
+    let repeats = match rule {
+        "identical_reads" => count - initial_reads,
+        "github_checks" | "unchanged_shell" | "repeat_failure" | "file_probe" => count,
+        _ => 0u64,
+    }
     let example = Example {
         id: s.id.clone(), project: s.project.clone(), started: s.started.clone(),
         first: evidence.first, last: evidence.last, count: evidence.count,
     }
     for row in mut report.recommendations {
-        if row.rule != rule { continue }
-        row.sessions += 1
-        row.count += count
-        for group in mut row.sources {
-            if group.source != source { continue }
-            group.sessions += 1
-            group.count += count
-            if example.count > group.example.count || (example.count == group.example.count && example.id < group.example.id) {
-                group.example = move example
-            }
+        if row.rule == rule {
+            add_impact(mut row, s, limit)
+            include_example(mut row, source, age, move example, count, repeats)
             return
         }
-        row.sources.push(SourceEvidence { source: source.clone(), count, sessions: 1, example })
-        return
     }
-    report.recommendations.push(Recommendation {
-        rule: rule.clone(), action: action_for(rule), unit: unit_for(rule),
-        level: if review_rule(rule) { "review" } else { "direct" },
-        count, sessions: 1, sources: [SourceEvidence { source: source.clone(), count, sessions: 1, example }],
-    })
+    let fix = intervention(rule)
+    let row = Recommendation {
+        rule: rule.clone(), action: fix.action, owner: fix.owner, verification: fix.verification,
+        unit: unit_for(rule), count: 0, level: if review_rule(rule) { "review" } else { "direct" },
+    }
+    add_impact(mut row, s, limit)
+    include_example(mut row, source, age, move example, count, repeats)
+    report.recommendations.push(move row)
 }
 
 priv fn session_advice(mut report: Advice, source: str, s: Session, limit: u64) {
+    report.repeat_limit = limit
     let longest = Sequence {}
     let reads = 0u64
+    let initial_reads = 0u64
     for seq in s.sequences {
-        if seq.batches < 2 || seq.count < limit || seq.identical != seq.count - 1 { continue }
+        if !qualifying_read(seq, limit) { continue }
         reads += seq.count
+        initial_reads += 1
         if seq.count > longest.count { longest = seq }
     }
     if reads > 0 {
         add_advice(mut report, source, s, Signal {
             rule: "identical_reads", count: longest.count, first: longest.first, last: longest.last,
-        }, reads)
+        }, reads, initial_reads)
     }
 
     let diagnosed = false
     for item in s.signals {
-        if item.rule == "repeat_failure" { continue }
+        if item.rule == "repeat_failure" || item.rule == "file_probe" { continue }
         if item.rule == "unchanged_shell" && item.count < 5 { continue }
         if (item.rule == "github_checks" || item.rule == "pending_checks") && item.count < 3 { continue }
-        if (item.rule == "pending_checks" || item.rule == "missing_command") && item.count >= 3 { diagnosed = true }
+        if item.rule == "pending_checks" || item.rule == "missing_command" || item.rule == "missing_tsc" || item.rule == "zsh_path" {
+            if item.count >= 3 { diagnosed = true }
+        }
         add_advice(mut report, source, s, item, item.count)
     }
     // A specific diagnosis or a batch launched together is more informative
@@ -122,7 +183,7 @@ priv fn session_advice(mut report: Advice, source: str, s: Session, limit: u64) 
         return
     }
     for item in s.signals {
-        if item.rule == "repeat_failure" && item.count >= 3 {
+        if (item.rule == "repeat_failure" || item.rule == "file_probe") && item.count >= 3 {
             add_advice(mut report, source, s, item, item.count)
         }
     }
@@ -139,23 +200,36 @@ priv fn coverage(h: History, opts: Options, totals: Totals) -> Coverage {
 priv fn advise(mut report: Advice, h: History, opts: Options) {
     report.repeat_limit = opts.repeat_limit
     let totals = total(h)
-    report.coverage.push(coverage(h, opts, totals))
+    let recent_with_calls = 0u64
+    for s in h.sessions {
+        if s.calls > 0 && session_age(s.started, report.as_of_ms) is .Recent { recent_with_calls += 1 }
+        session_advice(mut report, opts.source, s, opts.repeat_limit)
+    }
+    let c = coverage(h, opts, totals)
+    c.recent_with_calls = .Some(recent_with_calls)
+    report.coverage.push(move c)
     if h.skipped > 0 || totals.invalid > 0 { report.partial = true }
-    for s in h.sessions { session_advice(mut report, opts.source, s, opts.repeat_limit) }
 }
 
 priv fn rank_advice(mut report: Advice, top: u64) {
     let rows = std.mem.take(mut report.recommendations)
     for row in move rows {
         // Explicit diagnostics can recur across short, independent sessions.
-        if row.rule != "identical_reads" && row.count < 3 { continue }
+        if row.rule != "identical_reads" && row.rule != "zsh_path" && row.count < 3 { continue }
+        decide(mut row, report.coverage)
         row.sources.sort_by { a, b =>
-            if a.count != b.count { b.count.cmp(a.count) } else { a.source.cmp(b.source) }
+            if a.recent_sessions != b.recent_sessions { b.recent_sessions.cmp(a.recent_sessions) }
+            else if a.recent_count != b.recent_count { b.recent_count.cmp(a.recent_count) }
+            else if a.count != b.count { b.count.cmp(a.count) }
+            else { a.source.cmp(b.source) }
         }
         report.recommendations.push(move row)
     }
     report.recommendations.sort_by { a, b =>
-        if a.level != b.level { a.level.cmp(b.level) }
+        if a.decision != b.decision { priority(a.decision).cmp(priority(b.decision)) }
+        else if a.recent_sessions != b.recent_sessions { b.recent_sessions.cmp(a.recent_sessions) }
+        else if a.recent_count != b.recent_count { b.recent_count.cmp(a.recent_count) }
+        else if a.level != b.level { a.level.cmp(b.level) }
         else if a.count != b.count { b.count.cmp(a.count) }
         else { a.rule.cmp(b.rule) }
     }
@@ -180,17 +254,39 @@ priv fn print_advice(report: Advice, json: bool) -> str {
     }
     if calls == 0 { out.push("\nNo completed calls to assess.\n"); return move out }
     if report.matched == 0 { out.push("\nNo patterns reached the recommendation thresholds.\n"); return move out }
+    out.push("\nRecent = sessions started in the last ${report.recent_days} days within this scan.\n")
+    let measured = false
     let i = 0u64
     for row in report.recommendations {
         i += 1
-        let label = if row.level == "direct" { "Action" } else { "Review" }
-        out.push("\n$i. $label  ·  ${row.action}\n")
-        out.push("   ${row.count} ${row.unit} across ${plural(row.sessions, "session")}.\n")
+        let label = match row.decision {
+            "change" => "Change",
+            "review" => "Review",
+            "monitor" => "Monitor",
+            "recheck" => "Recheck on next use",
+            _ => "No change",
+        }
+        let when = match row.decision {
+            "change" => "Try",
+            "review" => "If confirmed",
+            _ => "If it recurs",
+        }
+        out.push("\n$i. $label  ·  ${row.rule}  ·  ${row.owner}\n")
+        out.push("   ${row.count} ${row.unit} across ${plural(row.sessions, "session")}")
+        if row.rule == "identical_reads" { out.push(" (${row.repeat_calls} repeats after the first reads)") }
+        if row.impact is .Some(t) {
+            measured = true
+            out.push(".\n   Impact  ·  ${t.repeats} measured repeats  ·  ~${t.estimated_tokens} output tokens  ·  ${money(t.scenario_usd)} input scenario")
+            if t.timed > 0 { out.push("  ·  ${elapsed(t.runtime_ms)} tool time for ${t.timed}/${t.repeats}") }
+        }
+        out.push(".\n   Recent  ·  ${row.recent_count} in ${plural(row.recent_sessions, "session")}")
+        if row.undated_sessions > 0 { out.push("  ·  ${plural(row.undated_sessions, "session")} with unreliable dates") }
+        out.push(". ${row.reason}\n   $when  ·  ${row.action}\n   Verify  ·  ${row.verification}\n")
         for group in row.sources {
             let ex = group.example
             let unit = if group.source == "opencode" { "row" } else { "line" }
             let date = if ex.started.len() >= 10 { ex.started[0..10].clone() } else { "unknown date" }
-            out.push("   ${source_name(group.source)}  ·  ${group.count} in ${plural(group.sessions, "session")}  ·  example from $date  ·  ${ex.project}\n")
+            out.push("   ${source_name(group.source)}  ·  ${group.count} in ${plural(group.sessions, "session")}  ·  ${group.recent_count} recent in ${plural(group.recent_sessions, "session")}  ·  example from $date  ·  ${ex.project}\n")
             out.push("     ${ex.id}  ·  ")
             if ex.last == ex.first { out.push("$unit ${ex.first}") }
             else { out.push("${unit}s ${ex.first}–${ex.last}") }
@@ -199,8 +295,12 @@ priv fn print_advice(report: Advice, json: bool) -> str {
             out.push("\n")
         }
     }
+    if measured {
+        out.push("\nImpact assumes 4 bytes/token and one input at USD 1/million tokens. Tool times can overlap. Actual savings are unknown.\n")
+    }
     if i < report.matched { out.push("\nShowing $i of ${report.matched}. Increase --top to see more.\n") }
-    out.push("\nUse laps explain ID --source NAME with the original source and archive flags.\n")
+    out.push("\nInspect with laps explain ID --source NAME using the original roots and archive flags.\n")
+    out.push("After a change, repeat the scan with --since YYYY-MM-DD and check coverage and thresholds.\n")
     move out
 }
 
