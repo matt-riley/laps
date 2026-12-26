@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.4](https://github.com/matt-riley/laps/compare/v0.1.3...v0.1.4) (2026-12-26)
+
+
+### Features
+
+* profile OpenCode sessions from local SQLite databases ([2f4521f](https://github.com/matt-riley/laps/commit/2f4521f0f620236a47a19b116d82783c9b8e3d34))
+
 ## [0.1.3](https://github.com/matt-riley/laps/compare/v0.1.2...v0.1.3) (2026-12-26)
 
 
