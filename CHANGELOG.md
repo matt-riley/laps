@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.7](https://github.com/matt-riley/laps/compare/v0.1.6...v0.1.7) (2026-12-26)
+
+
+### Features
+
+* estimate time, tokens and cost of repeated tool results ([7e8b55a](https://github.com/matt-riley/laps/commit/7e8b55a2b6164d30414f0662ed56f67296c44f67))
+
 ## [0.1.6](https://github.com/matt-riley/laps/compare/v0.1.5...v0.1.6) (2026-12-26)
 
 
