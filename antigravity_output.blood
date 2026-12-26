@@ -76,7 +76,7 @@ priv fn agy_shell(mut p: Parser, call: Pending, text: str, code: Option<i64>, er
     if !error && exit.is_none() {
         // DONE means the tool finished. It does not establish a zero exit.
         p.tracker.data.antigravity.unknown_exit += 1
-        reset_failures(mut p)
+        reset_failures(mut p.tracker)
         boundary(mut p.tracker, "unknown exit")
         p.tracker.data.results += 1
         observe(mut p.tracker, "run_command", "", false, false)
@@ -87,7 +87,7 @@ priv fn agy_shell(mut p: Parser, call: Pending, text: str, code: Option<i64>, er
         return
     }
     let failed = error || (exit ?? 0) != 0
-    if failed { shell_failure(mut p, call.request) } else { reset_failures(mut p) }
+    if failed { shell_failure(mut p.tracker, call.request) } else { reset_failures(mut p.tracker) }
     let key = if body.rewritten { "" } else { call.key.clone() }
     if body.rewritten { p.tracker.data.antigravity.rewritten += 1 }
     let rerun = shell_command(mut p.tracker, "run_command", key, failed, body.output)

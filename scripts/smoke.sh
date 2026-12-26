@@ -93,3 +93,18 @@ unset OPENCODE_DB
 "$exe" analyse --source opencode --json | jq -e '.totals.sessions == 2 and .totals.subagents == 1 and .totals.calls == 5 and .totals.identical == 1 and .totals.retries == 1 and .totals.opencode.recoveries == 1'
 "$exe" simulate --source opencode --top-level --with-archive --read-limit 2 --json | jq -e '.totals.opencode.archived == 1 and .totals.sessions == 2 and .thresholds[0].with_rereads == 1'
 "$exe" explain modern --source opencode --root "$fixture/opencode" --json | jq -e '.detail.events[2].previous_line == 2 and .failure_streaks[0].run.requests == 1 and (tostring | test("private|hidden") | not)'
+
+export COPILOT_HOME="$fixture/copilot"
+mkdir -p "$COPILOT_HOME/session-state/demo"
+cat > "$COPILOT_HOME/session-state/demo/events.jsonl" <<'JSONL'
+{"type":"session.start","data":{"sessionId":"copilot-demo","context":{"cwd":"/private/demo"}}}
+{"type":"tool.execution_start","data":{"toolCallId":"a","toolName":"view","arguments":{"path":"hidden"}}}
+{"type":"tool.execution_complete","data":{"toolCallId":"a","success":true,"result":{"content":"private"}}}
+{"type":"tool.execution_start","agentId":"secret","data":{"toolCallId":"b","toolName":"bash","arguments":{"command":"hidden"}}}
+{"type":"tool.execution_complete","agentId":"secret","data":{"toolCallId":"b","success":true,"shellExecution":{"exitCode":1}}}
+{"type":"tool.execution_start","data":{"toolCallId":"c","toolName":"view","arguments":{"path":"hidden"}}}
+{"type":"tool.execution_complete","data":{"toolCallId":"c","success":true,"result":{"content":"private"}}}
+JSONL
+"$exe" analyse --source copilot --json | jq -e '.source == "copilot" and .totals.calls == 3 and .totals.copilot.nonzero == 1 and .totals.subagents == 1'
+"$exe" simulate --source copilot --top-level --read-limit 2 --json | jq -e '.totals.calls == 2 and .thresholds[0].with_rereads == 1'
+"$exe" explain copilot-demo --source github-copilot --json | jq -e '.detail.events[1].previous_line == 3 and (tostring | test("private|hidden|secret") | not)'

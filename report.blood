@@ -1,7 +1,7 @@
 namespace laps
 
 priv fn source_name(name: str) -> str {
-    match name { "opencode" => "OpenCode", "antigravity" => "Antigravity", "codex" => "Codex", "claude" => "Claude Code", _ => "Pi" }
+    match name { "copilot" => "GitHub Copilot CLI", "opencode" => "OpenCode", "antigravity" => "Antigravity", "codex" => "Codex", "claude" => "Claude Code", _ => "Pi" }
 }
 
 priv fn plural(n: u64, noun: str) -> str {
@@ -103,11 +103,12 @@ priv fn render(h: History, opts: Options) -> str {
     let codex = opts.source == "codex"
     let claude = opts.source == "claude"
     let agy = opts.source == "antigravity"
+    let copilot = opts.source == "copilot"
     let oc = opts.source == "opencode"
     let units = if oc { "rows" } else { "lines" }
     let unit = if oc { "row" } else { "line" }
     let source = source_name(opts.source)
-    let shell = if codex || agy || oc { "shell" } else { "Bash" }
+    let shell = if codex || agy || oc || copilot { "shell" } else { "Bash" }
     let out = "laps  /  $source     ${plural(t.sessions, "session")}    ${t.calls} completed calls    ${t.errors} errors\n"
     if oc && t.sessions == 0 {
         out.push("No saved sessions in ${plural(t.files, "OpenCode database")}.\n")
@@ -116,9 +117,11 @@ priv fn render(h: History, opts: Options) -> str {
     if r.detail is .Some(s) {
         out.push("${s.id}  ·  ${s.project}  ·  ${s.started}\n")
     }
-    if codex || claude || agy || oc {
+    if opts.source != "pi" {
         out.push("${t.subagents} subagents · ${t.with_calls} sessions with recorded tools · ${t.request_only} with requests only\n")
-        if oc {
+        if copilot {
+            out.push("${t.copilot.commands} shell results · ${t.copilot.nonzero} nonzero exits · ${t.copilot.shell_denied} denied · ${t.copilot.unknown_exit} unknown exits\n")
+        } else if oc {
             out.push("${t.opencode.archived} archived · ${t.opencode.commands} shell results · ${t.opencode.unknown_exit} unknown exits\n")
         }
         else if agy { out.push("${t.antigravity.commands} shell results · ${t.antigravity.unknown_exit} with unknown exit status\n") }
@@ -128,9 +131,12 @@ priv fn render(h: History, opts: Options) -> str {
         out.push("${t.results} Pi results, including ${t.wrappers} Codemode wrappers with ${t.nested} completed calls\n")
     }
     if opts.command == "simulate" {
-        print_simulation(mut out, r.thresholds, codex || claude || agy || oc)
+        print_simulation(mut out, r.thresholds, opts.source != "pi")
     } else {
-        if oc {
+        if copilot {
+            out.push("\n${t.copilot.repeat_ok} successful reruns within 10 calls · ${t.copilot.unchanged} unchanged among ${t.copilot.compared} comparable pairs\n")
+            out.push("Successful shell retries after an error (10-call window) · ${t.copilot.recoveries}\n")
+        } else if oc {
             out.push("\n${t.opencode.repeat_ok} successful reruns within 10 calls · ${t.opencode.unchanged} unchanged among ${t.opencode.compared} comparable pairs\n")
             out.push("${t.opencode.recoveries} successful shell retries after an error (10-call window)\n")
         } else if agy {
@@ -178,7 +184,9 @@ priv fn render(h: History, opts: Options) -> str {
         }
         print_hits(mut out, "Most repeated reads in one streak", r.repeated, units)
         print_hits(mut out, "Longest read-only streaks", r.longest, units)
-        if oc {
+        if copilot {
+            out.push("\nEach completion is one batch. Subagents have separate timelines within the same log.\n")
+        } else if oc {
             out.push("\nRows are numbered within the session in message and part order. Inline calls share a row.\n")
         } else if agy {
             out.push("\nA batch is one result step. Project uses the first explicit command directory, if present.\n")
@@ -190,7 +198,10 @@ priv fn render(h: History, opts: Options) -> str {
         if opts.command == "analyse" { out.push("Inspect a session with laps explain ID and the same source flags.\n") }
     }
     print_repetition(mut out, r.consecutive, units)
-    if oc {
+    if copilot {
+        out.push("\nCoverage   ${t.copilot.duplicates} duplicate results · ${t.copilot.unmatched} unmatched results · ${t.unfinished} unfinished requests\n")
+        out.push("           ${t.copilot.denied} denied tools (included in errors) · ${t.missing_args} missing keys\n")
+    } else if oc {
         out.push("\nCoverage   ${t.opencode.duplicates} duplicate calls · ${t.unfinished} unfinished · ${t.missing_args} missing keys\n")
     } else if agy {
         out.push("\nCoverage   ${t.antigravity.unmatched} unmatched results · ${t.unfinished} unfinished requests (including ${t.antigravity.running} running)\n")

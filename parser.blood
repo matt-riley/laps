@@ -24,7 +24,7 @@ priv fn label(value: str) -> str {
 priv struct Pending { name: str, key: str, request: str = "", background: bool = false }
 priv struct Parser {
     oc_seen: Set<str> = Set.new(),
-    failures: FailureRun = FailureRun {}, start_ms: i64 = -1, requests: Set<str> = Set.new(),
+    copilot: CopilotState = CopilotState {},
     agy: AgyState = AgyState {},
     claude: ClaudeState = ClaudeState {},
     codex: bool = false, state: CodexState = CodexState {},
@@ -39,6 +39,7 @@ priv fn invalid(mut t: Tracker) {
 }
 
 priv fn parser_gap(mut p: Parser) {
+    if p.copilot.active { copilot_reset(mut p.copilot, "gap") }
     if p.agy.active { agy_flush(mut p) }
     if p.codex {
         boundary(mut p.state.direct, "gap")
@@ -55,7 +56,8 @@ priv fn consume(mut p: Parser, mut doc: std.json.Doc, bytes: [u8]) {
         parser_gap(mut p)
         return
     }
-    if p.agy.active { agy_record(mut p, doc.root()) }
+    if p.copilot.active { copilot_record(mut p, doc.root()) }
+    else if p.agy.active { agy_record(mut p, doc.root()) }
     else if p.claude.active { claude_record(mut p, doc.root()) }
     else if p.codex { codex_record(mut p, doc.root()) }
     else { record(mut p, doc.root()) }

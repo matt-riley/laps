@@ -20,7 +20,7 @@ jobs:
       tap-repo: matt-riley/homebrew-tools
       formula-name: laps
       class-name: Laps
-      desc: Profile tool use in Pi, Codex, Claude Code, Antigravity and OpenCode
+      desc: Profile tool use in Pi, Codex, Claude Code, Antigravity, OpenCode and Copilot
       homepage: https://github.com/matt-riley/laps
       license: GPL-3.0-only
       binary: laps

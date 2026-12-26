@@ -30,6 +30,7 @@ priv fn simulate(sessions: Vec<Session>, limit: u64) -> Threshold {
 
 @derive(std.Json)
 priv struct Totals {
+    copilot: CopilotStats = CopilotStats {},
     opencode: OpenCodeStats = OpenCodeStats {},
     antigravity: AgyStats = AgyStats {},
     claude: ClaudeStats = ClaudeStats {},
@@ -51,6 +52,17 @@ priv fn total(h: History) -> Totals {
         if s.subagent { t.subagents += 1 }
         if s.calls > 0 { t.with_calls += 1 }
         else if s.has_requests { t.request_only += 1 }
+        t.copilot.commands += s.copilot.commands
+        t.copilot.unknown_exit += s.copilot.unknown_exit
+        t.copilot.nonzero += s.copilot.nonzero
+        t.copilot.denied += s.copilot.denied
+        t.copilot.shell_denied += s.copilot.shell_denied
+        t.copilot.repeat_ok += s.copilot.repeat_ok
+        t.copilot.compared += s.copilot.compared
+        t.copilot.unchanged += s.copilot.unchanged
+        t.copilot.recoveries += s.copilot.recoveries
+        t.copilot.duplicates += s.copilot.duplicates
+        t.copilot.unmatched += s.copilot.unmatched
         t.opencode.commands += s.opencode.commands
         t.opencode.repeat_ok += s.opencode.repeat_ok
         t.opencode.compared += s.opencode.compared
@@ -187,7 +199,7 @@ priv struct SameHit {
 priv fn unchanged_hits(sessions: Vec<Session>, top: u64) -> Vec<SameHit> {
     let rows: Vec<SameHit> = []
     for s in sessions {
-        let count = s.codex.unchanged + s.claude.unchanged + s.antigravity.unchanged + s.opencode.unchanged
+        let count = s.codex.unchanged + s.claude.unchanged + s.antigravity.unchanged + s.opencode.unchanged + s.copilot.unchanged
         if count == 0 { continue }
         rows.push(SameHit {
             id: s.id.clone(), project: s.project.clone(), count, example: s.same_pair,
@@ -229,7 +241,7 @@ priv fn report(h: History, opts: Options) -> Report {
         for limit in opts.limits { result.thresholds.push(simulate(h.sessions, limit)) }
     } else {
         if opts.source != "pi" { result.unchanged_shell = unchanged_hits(h.sessions, opts.top) }
-        if opts.source == "claude" || opts.source == "antigravity" || opts.source == "opencode" { result.failure_streaks = failure_hits(h.sessions, opts.top) }
+        if opts.source == "claude" || opts.source == "antigravity" || opts.source == "opencode" || opts.source == "copilot" { result.failure_streaks = failure_hits(h.sessions, opts.top) }
         result.repeat_failures = retry_hits(h.sessions, opts.top)
         result.longest = hits(h.sessions, opts.top, false)
         result.repeated = hits(h.sessions, opts.top, true)

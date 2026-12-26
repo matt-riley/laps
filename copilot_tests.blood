@@ -1,0 +1,117 @@
+namespace laps
+
+priv fn copilot_sample(text: str) -> Session {
+    let p = Parser { copilot: CopilotState { active: true }, tracker: Tracker { detail: true } }
+    let doc = std.json.Doc.new()
+    consume(mut p, mut doc, r#"{"type":"session.start","data":{"sessionId":"thread"}}"#)
+    for line in text.lines() { consume(mut p, mut doc, line) }
+    copilot_reset(mut p.copilot, "end")
+    std.mem.replace(mut p.copilot.threads[0].data, Session {})
+}
+
+test "Copilot resolves its home, skips unrelated JSONL and separates interleaved agents" {
+    provide { std.sys.MemFs } {
+        let opts = options(["analyse", "--source", "github-copilot"], 0)?
+        resolve_roots(mut opts, "/home/me")?
+        assert opts.roots[0] == "/home/me/.copilot/session-state"
+        assert (try options(["--source","copilot","--with-archive"], 0)).is_err()
+        opts.roots.clear()
+        resolve_roots(mut opts, "", "", "", OpenCodeEnv {}, "/cli")?
+        std.sys.Fs.make_dir_all("/cli/session-state/log")?
+        std.sys.write_text("/cli/session-state/log/other.jsonl", "ignore")?
+        std.sys.write_text("/cli/session-state/log/events.jsonl", """
+{"type":"session.start","data":{"sessionId":"demo","startTime":"2026-07-01T00:00:00Z","context":{"cwd":"/private/project"}}}
+{"type":"subagent.started","agentId":"secret","timestamp":"2026-07-02T00:00:00Z","data":{"toolCallId":"spawn"}}
+{"type":"tool.execution_start","data":{"toolCallId":"main","toolName":"view","arguments":{"path":"hidden"}}}
+{"type":"tool.execution_start","agentId":"secret","data":{"toolCallId":"a","toolName":"view","arguments":{"path":"hidden"}}}
+{"type":"tool.execution_complete","data":{"toolCallId":"a","success":true,"result":{"content":"private"}}}
+{"type":"tool.execution_complete","data":{"toolCallId":"main","success":true}}
+{"type":"tool.execution_start","data":{"parentToolCallId":"spawn","toolCallId":"b","toolName":"view","arguments":{"path":"hidden"}}}
+{"type":"tool.execution_complete","data":{"toolCallId":"b","success":true,"result":{"content":"private"}}}
+{"type":"tool.execution_complete","data":{"toolCallId":"b","success":true}}
+""")?
+        opts.roots.push("/cli/session-state/log/events.jsonl")
+        let h = scan(opts)
+        assert h.files == 2 && h.duplicates == 1 && h.skipped == 0
+        assert h.sessions.len() == 2 && h.sessions[0].rereads == 0
+        assert h.sessions[1].id == "a1@demo" && h.sessions[1].subagent
+        assert h.sessions[1].started == "2026-07-02T00:00:00Z"
+        assert total(h).calls == 3 && total(h).copilot.duplicates == 1
+        assert simulate(h.sessions, 2).with_rereads == 1
+        opts.top_level = true
+        assert total(scan(opts)).calls == 1
+        opts.top_level = false
+        opts.command = "explain"
+        opts.prefix = "a1@d"
+        opts.project = "project"
+        opts.json = true
+        let detail = scan(opts)
+        assert detail.sessions.len() == 1 && detail.sessions[0].identical == 1
+        assert detail.sessions[0].events[1].previous_line == 5
+        let json = render(detail, opts)
+        assert !json.contains("secret") && !json.contains("private") && !json.contains("hidden")
+    }
+}
+
+test "Copilot trusts structured exits, recognises old trailers and groups parallel errors" {
+    let s = copilot_sample("""
+{"type":"assistant.message","data":{"messageId":"same","toolRequests":[{"toolCallId":"a"},{"toolCallId":"b"}]}}
+{"type":"tool.execution_start","data":{"toolCallId":"a","toolName":"bash","arguments":{"command":"private"}}}
+{"type":"tool.execution_start","data":{"toolCallId":"b","toolName":"bash","arguments":{"command":"private"}}}
+{"type":"tool.execution_complete","data":{"toolCallId":"b","success":true,"result":{"content":"<shellId: 2 completed with exit code 127>"}}}
+{"type":"tool.execution_complete","data":{"toolCallId":"a","success":true,"shellExecution":{"exitCode":1},"result":{"content":"<shellId: 3 completed with exit code 0>"}}}
+{"type":"tool.execution_start","data":{"toolCallId":"c","toolName":"bash","arguments":{"command":"private"}}}
+{"type":"tool.execution_complete","data":{"toolCallId":"c","success":true,"result":{"content":"secret\\n<shellId: 4 completed with exit code 0>"}}}
+{"type":"tool.execution_start","data":{"toolCallId":"d","toolName":"bash","arguments":{"command":"private"}}}
+{"type":"tool.execution_complete","data":{"toolCallId":"d","success":true,"result":{"content":"secret\\n<shellId: xyz completed with exit code 0>\\n"}}}
+{"type":"tool.execution_start","data":{"toolCallId":"e","toolName":"powershell","arguments":{"command":"private"}}}
+{"type":"tool.execution_complete","data":{"toolCallId":"e","success":true,"result":{"content":"<shellId: 5 completed with exit code 1>\\nstill running"}}}
+{"type":"tool.execution_start","data":{"toolCallId":"f","toolName":"powershell","arguments":{"command":"private"}}}
+{"type":"tool.execution_complete","data":{"toolCallId":"f","success":false,"error":{"code":"denied"}}}
+""")
+    assert s.copilot.commands == 6 && s.failed_bash == 3 && s.retries == 1
+    assert s.bash_streak.count == 2 && s.bash_streak.requests == 1
+    assert s.copilot.recoveries == 1 && s.copilot.unchanged == 1 && s.copilot.nonzero == 2
+    assert s.copilot.unknown_exit == 1 && s.events[4].status == "unknown"
+    assert s.copilot.denied == 1 && s.copilot.shell_denied == 1
+    assert !std.json.encode(s).contains("private") && !std.json.encode(s).contains("secret")
+}
+
+test "Copilot isolates directories, view ranges, truncated output and user boundaries" {
+    let s = copilot_sample("""
+{"type":"tool.execution_start","data":{"toolCallId":"a","toolName":"view","arguments":{"path":"a","view_range":[1,2,5,6]}}}
+{"type":"tool.execution_complete","data":{"toolCallId":"a","success":true,"result":{"content":"x"}}}
+{"type":"tool.execution_start","data":{"toolCallId":"b","toolName":"view","arguments":{"path":"a","view_range":[1,2]}}}
+{"type":"tool.execution_complete","data":{"toolCallId":"b","success":true,"result":{"content":"x"}}}
+{"type":"tool.execution_start","data":{"toolCallId":"c","toolName":"view","arguments":{"path":"a"}}}
+{"type":"tool.execution_complete","data":{"toolCallId":"c","success":true,"toolTelemetry":{"properties":{"viewType":"directory"}}}}
+{"type":"tool.execution_start","data":{"toolCallId":"d","toolName":"view","arguments":{"path":"a","view_range":[1,2,5,6]}}}
+{"type":"tool.execution_complete","data":{"toolCallId":"d","success":true,"result":{"content":"x"},"toolTelemetry":{"properties":{"largeOutputAvoided":"true"}}}}
+{"type":"user.message","data":{"content":"private"}}
+{"type":"tool.execution_start","data":{"toolCallId":"e","toolName":"view","arguments":{"path":"a","view_range":[1,2]}}}
+{"type":"tool.execution_complete","data":{"toolCallId":"e","success":true}}
+{"type":"tool.execution_start","data":{"toolCallId":"f","toolName":"view","mcpServerName":"secret"}}
+{"type":"tool.execution_complete","data":{"toolCallId":"f","success":true}}
+""")
+    assert s.reads == 4 && s.rereads == 1 && s.comparable == 0 && s.missing_args == 0
+    assert s.runs.len() == 2 && s.runs[0].count == 4 && s.runs[1].next_tool == "mcp"
+    assert s.events[2].tool == "ls" && !std.json.encode(s).contains("secret")
+}
+
+test "Copilot ignores progress and duplicate completions, discloses gaps and unfinished calls" {
+    let s = copilot_sample("""
+{"type":"tool.execution_start","data":{"toolCallId":"a","toolName":"rg"}}
+{"type":"tool.execution_progress","data":{"toolCallId":"a"}}
+{"type":"tool.execution_complete","data":{"toolCallId":"a","success":true}}
+{"type":"tool.execution_complete","data":{"toolCallId":"a","success":true}}
+{"type":"tool.execution_start","data":{"toolCallId":"b","toolName":"glob"}}
+invalid
+{"type":"tool.execution_complete","data":{"toolCallId":"b","success":true}}
+{"type":"tool.execution_start","data":{"toolCallId":"c","toolName":"glob"}}
+{"type":"session.resume","data":{}}
+{"type":"assistant.message","data":{"toolRequests":[{"toolCallId":"d"}]}}
+""")
+    assert s.calls == 1 && s.unfinished == 3
+    assert s.copilot.duplicates == 1 && s.copilot.unmatched == 1
+    assert s.runs[0].next_tool == "gap"
+}

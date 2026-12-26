@@ -5,28 +5,28 @@ priv struct FailureRun {
     count: u64 = 0, first: u64 = 0, last: u64 = 0, requests: u64 = 0, elapsed_ms: i64 = -1,
 }
 
-priv fn reset_failures(mut p: Parser) {
-    p.failures = FailureRun {}
-    p.requests.clear()
+priv fn reset_failures(mut t: Tracker) {
+    t.failures = FailureRun {}
+    t.requests.clear()
 }
 
 // One assistant message can launch several commands before any result is
 // visible. Count originating messages separately from consecutive errors.
-priv fn shell_failure(mut p: Parser, request: str) {
-    if p.failures.count == 0 {
-        p.failures.first = p.tracker.line
-        p.start_ms = p.tracker.time_ms
+priv fn shell_failure(mut t: Tracker, request: str) {
+    if t.failures.count == 0 {
+        t.failures.first = t.line
+        t.start_ms = t.time_ms
     }
-    p.failures.count += 1
-    p.failures.last = p.tracker.line
-    if !request.is_empty() && p.requests.insert(request.clone()) {
-        p.failures.requests += 1
+    t.failures.count += 1
+    t.failures.last = t.line
+    if !request.is_empty() && t.requests.insert(request.clone()) {
+        t.failures.requests += 1
     }
-    p.failures.elapsed_ms = if p.start_ms >= 0 && p.tracker.time_ms >= p.start_ms {
-        p.tracker.time_ms - p.start_ms
+    t.failures.elapsed_ms = if t.start_ms >= 0 && t.time_ms >= t.start_ms {
+        t.time_ms - t.start_ms
     } else { -1i64 }
-    if p.failures.count > p.tracker.data.bash_streak.count {
-        p.tracker.data.bash_streak = p.failures
+    if t.failures.count > t.data.bash_streak.count {
+        t.data.bash_streak = t.failures
     }
 }
 

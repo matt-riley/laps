@@ -1,0 +1,156 @@
+namespace laps
+
+@derive(std.Json)
+priv struct CopilotStats {
+    commands: u64 = 0, unknown_exit: u64 = 0, nonzero: u64 = 0,
+    denied: u64 = 0, shell_denied: u64 = 0,
+    repeat_ok: u64 = 0, compared: u64 = 0, unchanged: u64 = 0, recoveries: u64 = 0,
+    duplicates: u64 = 0, unmatched: u64 = 0,
+}
+
+priv struct CopilotCall {
+    thread: u64, message: str = "", name: str = "", key: str = "",
+}
+
+// CLI sessions interleave tool results from multiple agents in one file.
+// Keep independent trackers and route completions by the original call ID.
+priv struct CopilotState {
+    active: bool = false, threads: Vec<Tracker> = [], agents: Map<str, u64> = Map.new(),
+    pending: Map<str, CopilotCall> = Map.new(), seen: Map<str, u64> = Map.new(),
+}
+
+priv fn copilot_reset(mut state: CopilotState, reason: str) {
+    for id in state.pending.keys_view() {
+        if state.pending.get_view(id) is .Some(call) {
+            state.threads[call.thread].data.unfinished += 1
+        }
+    }
+    state.pending.clear()
+    for thread in mut state.threads {
+        reset_failures(mut thread)
+        boundary(mut thread, reason)
+    }
+}
+
+priv fn copilot_header(mut p: Parser, obj: std.json.DocNode, data: std.json.DocNode) {
+    let id = label(field_text(data, "sessionId"))
+    if id.is_empty() || p.header { parser_gap(mut p); return }
+    let cwd = if data.get("context") is .Some(ctx) { field_text(ctx, "cwd") } else { "" }
+    let started = field_text(data, "startTime")
+    if started.is_empty() { started = field_text(obj, "timestamp") }
+    let meta = Session { id, project: label(std.path.file_name(cwd) ?? "?"), started: label(started) }
+    p.copilot.threads.push(Tracker { detail: p.tracker.detail, data: move meta })
+    p.header = true
+}
+
+priv fn copilot_thread(mut state: CopilotState, obj: std.json.DocNode, data: std.json.DocNode, start: bool) -> u64 {
+    let agent = field_text(obj, "agentId")
+    let parent = if start { field_text(data, "toolCallId") } else { field_text(data, "parentToolCallId") }
+    if agent.is_empty() && parent.is_empty() { return 0 }
+    if !agent.is_empty() && state.agents.lookup(agent) is .Some(i) { return i }
+    if !parent.is_empty() && state.agents.lookup(parent) is .Some(i) { return i }
+    let i = state.threads.len()
+    if !agent.is_empty() { state.agents.insert(move agent, i) }
+    if !parent.is_empty() { state.agents.insert(move parent, i) }
+    let header = state.threads[0].data
+    let started = field_text(obj, "timestamp")
+    let meta = Session {
+        id: "a$i@${header.id}", subagent: true, project: header.project.clone(),
+        started: if started.is_empty() { header.started.clone() } else { label(started) },
+    }
+    let detail = state.threads[0].detail
+    state.threads.push(Tracker { detail, data: move meta })
+    i
+}
+
+priv fn copilot_requests(mut state: CopilotState, obj: std.json.DocNode, data: std.json.DocNode) {
+    let .Some(requests) = data.get("toolRequests") else { return }
+    if !requests.is_array() || requests.len() == 0 { return }
+    let thread = copilot_thread(mut state, obj, data, false)
+    let message = field_text(data, "messageId")
+    state.threads[thread].data.has_requests = true
+    let it = requests.elems()
+    while it.next(requests) is .Some(req) {
+        let id = field_text(req, "toolCallId")
+        if id.is_empty() || state.seen.contains(id) || state.pending.contains(id) { continue }
+        state.pending.insert(move id, CopilotCall { thread, message: message.clone() })
+    }
+}
+
+priv fn copilot_tool(mut p: Parser, obj: std.json.DocNode, data: std.json.DocNode, start: bool) {
+    let id = field_text(data, "toolCallId")
+    if id.is_empty() { parser_gap(mut p); return }
+    if p.copilot.seen.lookup(id) is .Some(thread) {
+        if !start { p.copilot.threads[thread].data.copilot.duplicates += 1 }
+        return
+    }
+    let prior = p.copilot.pending.remove(id)
+    let call = if prior is .Some(existing) { move existing }
+        else { CopilotCall { thread: copilot_thread(mut p.copilot, obj, data, false) } }
+    if start {
+        if !field_text(obj, "agentId").is_empty() || !field_text(data, "parentToolCallId").is_empty() {
+            call.thread = copilot_thread(mut p.copilot, obj, data, false)
+        }
+        call.name = copilot_name(data)
+        if call.name.is_empty() { parser_gap(mut p); return }
+        call.key = copilot_key(data, call.name)
+        p.copilot.threads[call.thread].data.has_requests = true
+        p.copilot.pending.insert(move id, move call)
+        return
+    }
+    p.copilot.seen.insert(move id, call.thread)
+    let i = call.thread
+    if call.name.is_empty() {
+        p.copilot.threads[i].data.copilot.unmatched += 1
+        reset_failures(mut p.copilot.threads[i])
+        boundary(mut p.copilot.threads[i], "unmatched")
+        return
+    }
+    let .Some(status) = data.get("success") else { parser_gap(mut p); return }
+    let .Some(ok) = status.as_bool() else { parser_gap(mut p); return }
+    p.copilot.threads[i].line = p.tracker.line
+    p.copilot.threads[i].time_ms = stamp_ms(obj)
+    copilot_result(mut p.copilot.threads[i], call, data, ok)
+}
+
+priv fn copilot_record(mut p: Parser, obj: std.json.DocNode) {
+    let kind = field_text(obj, "type")
+    if kind.is_empty() { parser_gap(mut p); return }
+    if kind == "abort" || kind == "session.resume" || kind == "session.shutdown"
+        || kind == "session.compaction_complete" || kind == "session.truncation"
+        || kind == "session.context_changed" || kind == "session.error" {
+        copilot_reset(mut p.copilot, kind)
+        return
+    }
+    if kind != "session.start" && kind != "user.message" && kind != "assistant.message"
+        && kind != "subagent.started" && kind != "tool.execution_start" && kind != "tool.execution_complete" { return }
+    let .Some(data) = obj.get("data") else { parser_gap(mut p); return }
+    if kind == "session.start" { copilot_header(mut p, obj, data); return }
+    if !p.header { parser_gap(mut p); return }
+    if kind == "user.message" {
+        let i = copilot_thread(mut p.copilot, obj, data, false)
+        reset_failures(mut p.copilot.threads[i])
+        boundary(mut p.copilot.threads[i], "turn")
+    } else if kind == "subagent.started" {
+        let _ = copilot_thread(mut p.copilot, obj, data, true)
+    } else if kind == "assistant.message" {
+        copilot_requests(mut p.copilot, obj, data)
+    } else {
+        copilot_tool(mut p, obj, data, kind == "tool.execution_start")
+    }
+}
+
+priv fn scan_copilot(mut h: History, path: str, opts: Options) needs { std.sys.Fs } {
+    let parser = Parser {
+        copilot: CopilotState { active: true }, tracker: Tracker { detail: opts.command == "explain" },
+    }
+    let .Ok(p) = try parse_file(path, opts, move parser) else { h.skipped += 1; return }
+    if !p.header { h.skipped += 1; return }
+    if !h.ids.insert(p.copilot.threads[0].data.id.clone()) { h.duplicates += 1; return }
+    copilot_reset(mut p.copilot, "end")
+    p.copilot.threads[0].data.invalid += p.tracker.data.invalid
+    for thread in move p.copilot.threads {
+        if !selected(thread.data, opts) { h.filtered += 1; continue }
+        h.sessions.push(move thread.data)
+    }
+}

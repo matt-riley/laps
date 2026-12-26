@@ -32,6 +32,7 @@ priv struct Event {
 
 @derive(std.Json)
 priv struct Session {
+    copilot: CopilotStats = CopilotStats {},
     opencode: OpenCodeStats = OpenCodeStats {},
     antigravity: AgyStats = AgyStats {},
     claude: ClaudeStats = ClaudeStats {},
@@ -56,6 +57,7 @@ priv struct Failure { index: u64, line: u64 }
 priv struct Seen { line: u64, content: str }
 
 priv struct Tracker {
+    failures: FailureRun = FailureRun {}, start_ms: i64 = -1, requests: Set<str> = Set.new(),
     data: Session = Session {},
     detail: bool = false, line: u64 = 0, time_ms: i64 = -1,
     recent: Vec<Command> = [],

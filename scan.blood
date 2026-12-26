@@ -51,7 +51,7 @@ priv fn feed(mut lines: Lines, mut tail: std.bytes.Bytes, bytes: [u8], opts: Opt
             consume(mut lines.parser, mut lines.doc, tail.view_of())
         }
         tail.clear()
-        if !lines.parser.claude.active && !lines.parser.agy.active && lines.parser.header && lines.parser.tracker.line == 1 && !selected(lines.parser.tracker.data, opts) {
+        if !lines.parser.copilot.active && !lines.parser.claude.active && !lines.parser.agy.active && lines.parser.header && lines.parser.tracker.line == 1 && !selected(lines.parser.tracker.data, opts) {
             return false
         }
         at = nl + 1
@@ -123,6 +123,7 @@ priv fn collect(root: str, source: str, mut files: Vec<str>, mut skipped: u64)
         if meta.kind != .Dir { skipped += 1; continue }
         let .Ok(entries) = try std.sys.Fs.list(path) else { skipped += 1; continue }
         for e in entries {
+            if source == "copilot" && e.kind == .File && e.name != "events.jsonl" { continue }
             if source == "antigravity" {
                 if e.kind == .Dir && e.name == "chunks" { continue }
                 if e.kind == .File && e.name != "transcript_full.jsonl" && e.name != "transcript.jsonl" { continue }
@@ -144,6 +145,10 @@ priv fn scan(opts: Options) -> History needs { std.sys.Fs } {
         files.sort()
         for path in files {
             h.files += 1
+            if opts.source == "copilot" {
+                scan_copilot(mut h, path, opts)
+                continue
+            }
             let .Ok(s) = try read_session(path, opts) else { h.skipped += 1; continue }
             if s.id.is_empty() { h.skipped += 1; continue }
             if !selected(s, opts) { h.filtered += 1; continue }

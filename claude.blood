@@ -19,7 +19,7 @@ priv fn flag_value(obj: std.json.DocNode, key: str) -> bool {
 priv fn claude_clear(mut p: Parser) {
     p.tracker.data.unfinished += p.pending.len()
     p.pending.clear()
-    reset_failures(mut p)
+    reset_failures(mut p.tracker)
 }
 
 // A fork may start with records copied from a different session. Index the
@@ -111,19 +111,19 @@ priv fn claude_result(mut p: Parser, block: std.json.DocNode) {
     let pending = p.pending.remove(id)
     if p.claude.excluded.contains(id) {
         p.tracker.data.claude.inherited += 1
-        reset_failures(mut p)
+        reset_failures(mut p.tracker)
         boundary(mut p.tracker, "inherited")
         return
     }
     let .Some(call) = pending else {
         p.tracker.data.claude.unmatched += 1
-        reset_failures(mut p)
+        reset_failures(mut p.tracker)
         boundary(mut p.tracker, "unmatched")
         return
     }
     let error = flag_value(block, "is_error")
-    if error && call.name == "bash" { shell_failure(mut p, call.request) }
-    else { reset_failures(mut p) }
+    if error && call.name == "bash" { shell_failure(mut p.tracker, call.request) }
+    else { reset_failures(mut p.tracker) }
     let content = if !error && !call.background && (call.name == "bash" || call.name == "read") {
         claude_content(block, call.name == "bash")
     } else { "" }
@@ -193,7 +193,7 @@ priv fn claude_record(mut p: Parser, obj: std.json.DocNode) {
     // User-role messages also deliver tools, including parallel results.
     // Only an actual user turn should reset the comparison window.
     if kind == "user" && !foreign && !result && (!flag_value(obj, "isMeta") || flag_value(obj, "isCompactSummary")) {
-        reset_failures(mut p)
+        reset_failures(mut p.tracker)
         boundary(mut p.tracker, "turn")
     }
 }

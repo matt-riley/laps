@@ -7,7 +7,7 @@ priv struct OpenCodeStats {
 }
 
 priv fn oc_boundary(mut p: Parser, reason: str) {
-    reset_failures(mut p)
+    reset_failures(mut p.tracker)
     boundary(mut p.tracker, reason)
 }
 
@@ -100,7 +100,7 @@ priv fn oc_shell(mut p: Parser, state: std.json.DocNode, message: str, key: str,
         return
     }
     let failed = error || (code ?? 0) != 0
-    if failed { shell_failure(mut p, message) } else { reset_failures(mut p) }
+    if failed { shell_failure(mut p.tracker, message) } else { reset_failures(mut p.tracker) }
     let rerun = shell_command(mut p.tracker, "shell", key, failed, output)
     if rerun.recovered_from > 0 {
         p.tracker.data.opencode.recoveries += 1
@@ -148,7 +148,7 @@ priv fn oc_part(mut p: Parser, part: std.json.DocNode, message: str) {
         return
     }
     if name == "cd" { oc_boundary(mut p, "cd") }
-    reset_failures(mut p)
+    reset_failures(mut p.tracker)
     let readonly = name == "webfetch" || name == "websearch" || name == "todoread"
     p.tracker.data.results += 1
     observe(mut p.tracker, name, key, error, false, output, false, readonly)

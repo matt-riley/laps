@@ -1,0 +1,138 @@
+namespace laps
+
+priv fn copilot_name(data: std.json.DocNode) -> str {
+    if data.get("mcpServerName").is_some() || data.get("mcpToolName").is_some() { return "mcp" }
+    let tool = field_text(data, "toolName")
+    match tool {
+        "view" => "read",
+        "rg" | "grep" => "grep",
+        "glob" => "find",
+        "edit" | "apply_patch" => "edit",
+        "create" => "write",
+        "bash" | "powershell" => "shell",
+        "read_bash" | "read_powershell" => "terminal_read",
+        "list_bash" | "list_powershell" => "terminal_list",
+        "task" | "skill" | "web_fetch" | "web_search" | "ask_user" | "read_agent" |
+        "list_agents" | "write_agent" | "sql" | "session_store_sql" => tool.clone(),
+        "" => "",
+        _ => "other",
+    }
+}
+
+priv fn copilot_key(data: std.json.DocNode, name: str) -> str {
+    let .Some(args) = data.get("arguments") else { return "" }
+    if name == "shell" {
+        let command = field_text(args, "command")
+        if command.is_empty() { return "" }
+        let tool = field_text(data, "toolName")
+        let dir = field_text(args, "cwd")
+        let mode = field_text(args, "mode")
+        return "$tool/${mode.len()}/$mode/${dir.len()}/$dir/$command"
+    }
+    if name != "read" { return "" }
+    let path = field_text(args, "path")
+    if path.is_empty() { return "" }
+    let range = "-"
+    if args.get("view_range") is .Some(v) && !v.is_null() {
+        if !v.is_array() || v.len() == 0 { return "" }
+        let it = v.elems()
+        while it.next(v) is .Some(n) { if n.as_i64().is_none() { return "" } }
+        range = v.encode()
+    }
+    "$range/$path"
+}
+
+priv fn copilot_property(data: std.json.DocNode, key: str) -> str {
+    let .Some(telemetry) = data.get("toolTelemetry") else { return "" }
+    let .Some(props) = telemetry.get("properties") else { return "" }
+    if flag_value(props, key) { return "true" }
+    field_text(props, key)
+}
+
+// Copilot can record success=true for a nonzero command. Older releases
+// only expose the exit in the final shellId line. Strip this variable ID
+// before comparing payloads and never search the command body for a code.
+priv struct CopilotOutput { code: Option<i64> = .None, text: str = "" }
+
+priv fn copilot_output(data: std.json.DocNode, shell: bool) -> CopilotOutput {
+    let out = CopilotOutput {}
+    if shell && data.get("shellExecution") is .Some(exec) && exec.get("exitCode") is .Some(code) {
+        out.code = code.as_i64()
+    }
+    let .Some(result) = data.get("result") else { return move out }
+    let content = field_text(result, "content")
+    let end = content.len()
+    if shell {
+        while end > 0 && (content.byte(end - 1) == 10 || content.byte(end - 1) == 13) { end -= 1 }
+        let pos = end
+        while pos > 0 && content.byte(pos - 1) != 10 { pos -= 1 }
+        let tail = content[pos..end]
+        let marker = " completed with exit code "
+        if tail.starts_with("<shellId: ") && tail.ends_with(">") && (try tail.find(marker)) is .Ok(at) && at > 10 {
+            let from = at + marker.len()
+            let parsed: Option<i64> = try std.num.parse_i64(tail[from..end - pos - 1])
+            if parsed is .Some(code) {
+                if out.code.is_none() { out.code = .Some(code) }
+                end = if pos > 0 { pos - 1 } else { 0u64 }
+            }
+        }
+    }
+    if flag_value(result, "truncated") || copilot_property(data, "largeOutputAvoided") == "true"
+        || copilot_property(data, "largeOutputHandled") == "true" { return move out }
+    if !content[0..end].trim().is_empty() { out.text = content[0..end].clone() }
+    move out
+}
+
+priv fn copilot_shell(mut t: Tracker, call: CopilotCall, data: std.json.DocNode, failed: bool, denied: bool) {
+    t.data.copilot.commands += 1
+    let out = copilot_output(data, true)
+    if denied {
+        t.data.copilot.shell_denied += 1
+        reset_failures(mut t)
+        boundary(mut t, "denied")
+    } else if !failed && out.code.is_none() {
+        t.data.copilot.unknown_exit += 1
+        reset_failures(mut t)
+        boundary(mut t, "unknown exit")
+        t.data.results += 1
+        observe(mut t, "shell", "", false, false)
+        if t.detail {
+            let i = t.data.events.len() - 1
+            t.data.events[i].status = "unknown"
+        }
+        return
+    }
+    let nonzero = (out.code ?? 0) != 0
+    if nonzero { t.data.copilot.nonzero += 1 }
+    let error = failed || nonzero
+    if error && !denied { shell_failure(mut t, call.message) } else { reset_failures(mut t) }
+    let rerun = shell_command(mut t, "shell", call.key, error, out.text)
+    if denied { boundary(mut t, "denied") }
+    if rerun.recovered_from > 0 {
+        t.data.copilot.recoveries += 1
+        if t.detail {
+            let i = t.data.events.len() - 1
+            t.data.events[i].previous_line = rerun.recovered_from
+            t.data.events[i].action = "succeeded after error"
+        }
+    }
+    t.data.copilot.repeat_ok += rerun.repeat_ok
+    t.data.copilot.compared += rerun.compared
+    t.data.copilot.unchanged += rerun.unchanged
+}
+
+priv fn copilot_result(mut t: Tracker, call: CopilotCall, data: std.json.DocNode, success: bool) {
+    let denied = if data.get("error") is .Some(err) { field_text(err, "code") == "denied" } else { false }
+    if denied { t.data.copilot.denied += 1 }
+    if call.name == "shell" {
+        copilot_shell(mut t, call, data, !success || denied, denied)
+        return
+    }
+    reset_failures(mut t)
+    let directory = call.name == "read" && copilot_property(data, "viewType") == "directory"
+    let name = if directory { "ls" } else { call.name.clone() }
+    let content = if success && name == "read" { copilot_output(data, false).text } else { "" }
+    let readonly = name == "web_fetch" || name == "web_search" || name == "read_agent" || name == "list_agents"
+    t.data.results += 1
+    observe(mut t, name, call.key, !success || denied, false, content, false, readonly)
+}

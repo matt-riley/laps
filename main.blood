@@ -3,13 +3,14 @@ namespace laps
 priv const VERSION: str = "0.1.4" // x-release-please-version
 
 priv const HELP: str = """
-laps   •   local Pi, Codex, Claude Code, Antigravity and OpenCode profiler
+laps   •   local Pi, Codex, Claude Code, Antigravity, OpenCode and GitHub Copilot CLI profiler
 
   laps analyse [--top N]
   laps explain SESSION_PREFIX [--top N]
   laps simulate [--read-limit 20,30,40,50]
 
-  --source NAME     pi (default), codex, claude, antigravity (agy) or opencode.
+  --source NAME     pi (default), codex, claude, antigravity (agy), opencode or copilot.
+                    Copilot reads ~/.copilot/session-state and respects COPILOT_HOME.
                     OpenCode reads ~/.local/share/opencode/opencode.db
                     and respects XDG_DATA_HOME and OPENCODE_DB.
                     Antigravity reads ~/.gemini/{antigravity,antigravity-cli}/brain.
@@ -80,10 +81,11 @@ priv fn options(args: Vec<str>, now: i64) -> Options fails { Usage } {
         match flag {
             "--source" => {
                 match v {
+                    "copilot" | "github-copilot" => o.source = "copilot",
                     "claude" | "claude-code" => o.source = "claude",
                     "antigravity" | "agy" => o.source = "antigravity",
                     "pi" | "codex" | "opencode" => o.source = v.clone(),
-                    _ => fail Usage { message: "Choose --source pi, codex, claude, antigravity or opencode" },
+                    _ => fail Usage { message: "Choose --source pi, codex, claude, antigravity, opencode or copilot" },
                 }
             }
             "--root" => o.roots.push(v.clone()),
@@ -107,9 +109,12 @@ priv fn options(args: Vec<str>, now: i64) -> Options fails { Usage } {
             _ => fail Usage { message: "Unknown option ${label(flag)}" },
         }
     }
-    if o.top_level && o.source == "pi" { fail Usage { message: "Use --top-level with --source codex, claude or antigravity" } }
+    if o.top_level && o.source == "pi" { fail Usage { message: "Pi does not support --top-level" } }
     if o.archive && o.source == "antigravity" {
         fail Usage { message: "For Antigravity, pass the brain and archive directories as separate --root paths" }
+    }
+    if o.archive && o.source == "copilot" {
+        fail Usage { message: "For Copilot, pass session-state and archive directories as separate --root paths" }
     }
     if o.archive && o.source == "claude" {
         fail Usage { message: "For Claude Code, pass the projects and archive directories as separate --root paths" }
@@ -120,7 +125,16 @@ priv fn options(args: Vec<str>, now: i64) -> Options fails { Usage } {
 priv struct OpenCodeEnv { xdg: str = "", db: str = "" }
 
 priv fn resolve_roots(mut opts: Options, home: str, codex_home: str = "", claude_home: str = "",
-    env: OpenCodeEnv = OpenCodeEnv {}) needs { std.sys.Fs } fails { Usage } {
+    env: OpenCodeEnv = OpenCodeEnv {}, copilot_home: str = "") needs { std.sys.Fs } fails { Usage } {
+    if opts.source == "copilot" {
+        if !opts.roots.is_empty() { return }
+        if home.is_empty() && copilot_home.is_empty() {
+            fail Usage { message: "HOME and COPILOT_HOME unavailable. Specify --root" }
+        }
+        let base = if copilot_home.is_empty() { std.path.join(home, ".copilot") } else { copilot_home.clone() }
+        opts.roots.push(std.path.join(base, "session-state"))
+        return
+    }
     if opts.source == "opencode" {
         if !opts.roots.is_empty() { return }
         if env.db == ":memory:" { fail Usage { message: "An in-memory OpenCode database has no history file. Specify --root" } }
@@ -190,7 +204,7 @@ priv fn run_cli(args: Vec<str>) -> u8
     resolve_roots(mut opts, std.sys.Env.var("HOME") ?? "", std.sys.Env.var("CODEX_HOME") ?? "",
         std.sys.Env.var("CLAUDE_CONFIG_DIR") ?? "", OpenCodeEnv {
             xdg: std.sys.Env.var("XDG_DATA_HOME") ?? "", db: std.sys.Env.var("OPENCODE_DB") ?? "",
-        })?
+        }, std.sys.Env.var("COPILOT_HOME") ?? "")?
     let oc = opts.source == "opencode"
     let h = if oc { scan_opencode(opts) } else { scan(opts) }
     let source = source_name(opts.source)

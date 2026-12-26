@@ -80,7 +80,7 @@ priv fn agy_matches(kind: str, name: str) -> bool {
 priv fn agy_boundary(mut p: Parser, reason: str) {
     p.tracker.data.unfinished += p.agy.expected.len()
     p.agy.expected.clear()
-    reset_failures(mut p)
+    reset_failures(mut p.tracker)
     boundary(mut p.tracker, reason)
 }
 
@@ -94,7 +94,7 @@ priv fn agy_result(mut p: Parser, step: AgyStep, call: Pending) {
     if step.status != "DONE" && step.status != "ERROR" {
         if step.status == "RUNNING" { p.tracker.data.antigravity.running += 1 }
         p.tracker.data.unfinished += 1
-        reset_failures(mut p)
+        reset_failures(mut p.tracker)
         boundary(mut p.tracker, "unfinished")
         return
     }
@@ -104,7 +104,7 @@ priv fn agy_result(mut p: Parser, step: AgyStep, call: Pending) {
         agy_shell(mut p, call, step.content, step.code, error, step.truncated)
         return
     }
-    reset_failures(mut p)
+    reset_failures(mut p.tracker)
     if call.name == "invoke_subagent" && !error {
         // Older children can begin with USER_INPUT. Their parent records a
         // sequence of JSON descriptors in the invocation result.
@@ -135,7 +135,7 @@ priv fn agy_replay(mut p: Parser, move step: AgyStep) {
     if step.index != p.agy.next {
         p.tracker.data.antigravity.gaps += 1
         // Missing siblings must not hide the known later results of a batch.
-        reset_failures(mut p)
+        reset_failures(mut p.tracker)
         boundary(mut p.tracker, "gap")
     }
     p.agy.next = step.index + 1

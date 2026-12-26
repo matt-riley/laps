@@ -1,7 +1,7 @@
 # laps
 
-Explore tool use in Pi, Codex, Claude Code, Antigravity and OpenCode on
-your machine. Find repeated file reads,
+Explore tool use in Pi, Codex, Claude Code, Antigravity, OpenCode and
+GitHub Copilot CLI on your machine. Find repeated file reads,
 shell retries and unchanged command results, then replay read-only
 thresholds against the same history.
 Written in Blood with a small C binding to the system SQLite library.
@@ -38,6 +38,9 @@ laps explain SESSION_ID_PREFIX --source agy
 laps analyse --source opencode --with-archive
 laps simulate --source opencode --top-level --read-limit 10,20,40
 laps explain SESSION_ID_PREFIX --source opencode --with-archive
+laps analyse --source copilot
+laps simulate --source copilot --top-level --read-limit 10,20,40
+laps explain SESSION_ID_PREFIX --source copilot
 ```
 
 Start with `analyse`, then copy a session prefix from a ranking into
@@ -90,8 +93,16 @@ or a separate channel database. The first matching session ID wins.
 Use `--with-archive` to include archived sessions and `--top-level` to
 exclude sessions with a parent.
 
+Use `--source copilot` (alias `github-copilot`) for [GitHub Copilot CLI
+event logs](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference)
+in `~/.copilot/session-state`. Laps respects `COPILOT_HOME`. Use `--root`
+with a directory containing logs or with an individual file. Repeat it
+to include a backup. Directory scans select only `events.jsonl`. The
+session index, workspace files, VS Code chats and cloud history are
+outside this scanner.
+
 - JSONL directories are scanned recursively for the selected format. Symlink entries
-  are skipped. Pi, Codex and Antigravity select the first matching copy of each session
+  are skipped. Pi, Codex, Antigravity and Copilot select the first matching copy of each session
   in root order then sorted path order. Filter by the working directory's final component
   with `--project`. Labels use printable ASCII, limited to 120 bytes.
 - `--since` uses the session **start**, with rolling 24-hour days or midnight
@@ -102,7 +113,8 @@ exclude sessions with a parent.
 - Each JSONL file is read in 256 KiB windows up to its size at open. Zstandard
   streams are limited to 8 GiB of output per file and a 16 MiB window.
   Corrupt compressed inputs are skipped. Oversized records above 32 MiB
-  for Pi, Claude Code and Antigravity or 64 MiB for Codex break runs. So do malformed
+  for Pi, Claude Code, Antigravity and Copilot or 64 MiB for Codex break runs.
+  So do malformed
   JSON records and detected Pi parent jumps. A valid final record needs no newline.
   Append-order replay includes work on abandoned branches. Independent forked
   sessions with different IDs can contain shared history.
@@ -110,6 +122,35 @@ exclude sessions with a parent.
   or invalid records, or a write error. Exit 2 means invalid arguments,
   missing or ambiguous selection, or no matching sessions. Coverage counters
   disclose gaps in the recorded telemetry even on success.
+
+## How GitHub Copilot CLI is counted
+
+- One file can contain a main session and several interleaved subagents.
+  Each has its own timeline, read streaks and shell history. Laps uses
+  `agentId` and older `parentToolCallId` links. Subagent IDs such as
+  `a1@SESSION_ID` use the order agents first appear in the log. Use this
+  prefix with `explain` or use `--top-level` to exclude all subagents.
+  Agents inherit the main project label and use their own start time
+  where available.
+- Laps pairs `tool.execution_start` with `tool.execution_complete` by
+  `toolCallId` in completion order. A batch is one completion, at its
+  physical JSONL line. Assistant requests identify parallel calls.
+  Progress, hooks and external-tool notifications do not count again.
+  Resumes, compaction, aborts and gaps reset comparisons.
+- Read-only tools include `view`, search, glob, web, terminal and agent
+  status reads. Directory views count as listings. Rereads require the
+  same literal path and full `view_range`. Known shortened output is
+  excluded from comparisons. MCP and custom tools use generic labels.
+- Bash and PowerShell use the tool outcome and `shellExecution.exitCode`,
+  falling back to the final Copilot shell status line. Commands can exit
+  nonzero even when the tool reports success. Unknown exits break comparisons.
+  Denied shell requests count as failed calls and are excluded from retry
+  matching. Neither a denial nor a nonzero exit alone proves a mistake.
+- Reruns match the shell, command, explicit working directory and mode
+  within ten completed calls. Laps strips the changing shell ID trailer
+  before comparing nonempty output. `totals.copilot` includes nonzero
+  exits, denied requests, unknown exits, retries, duplicate results and
+  unmatched completions.
 
 ## How OpenCode is counted
 
