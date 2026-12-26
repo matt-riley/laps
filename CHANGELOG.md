@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.6](https://github.com/matt-riley/laps/compare/v0.1.5...v0.1.6) (2026-12-26)
+
+
+### Features
+
+* recommend changes from recurring tool patterns across agent histories ([fae0166](https://github.com/matt-riley/laps/commit/fae016695b13cbd1e25e22340bd7a183413d896e))
+
 ## [0.1.5](https://github.com/matt-riley/laps/compare/v0.1.4...v0.1.5) (2026-12-26)
 
 
