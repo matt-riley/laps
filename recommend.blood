@@ -128,14 +128,18 @@ priv fn session_advice(mut report: Advice, source: str, s: Session, limit: u64) 
     }
 }
 
-priv fn advise(mut report: Advice, h: History, opts: Options) {
-    report.repeat_limit = opts.repeat_limit
-    let totals = total(h)
-    report.coverage.push(Coverage {
+priv fn coverage(h: History, opts: Options, totals: Totals) -> Coverage {
+    Coverage {
         source: opts.source.clone(), files: h.files, sessions: totals.sessions, calls: totals.calls,
         with_calls: totals.with_calls, skipped: h.skipped, invalid: totals.invalid,
         filtered: h.filtered, duplicates: h.duplicates,
-    })
+    }
+}
+
+priv fn advise(mut report: Advice, h: History, opts: Options) {
+    report.repeat_limit = opts.repeat_limit
+    let totals = total(h)
+    report.coverage.push(coverage(h, opts, totals))
     if h.skipped > 0 || totals.invalid > 0 { report.partial = true }
     for s in h.sessions { session_advice(mut report, opts.source, s, opts.repeat_limit) }
 }
@@ -198,28 +202,6 @@ priv fn print_advice(report: Advice, json: bool) -> str {
     if i < report.matched { out.push("\nShowing $i of ${report.matched}. Increase --top to see more.\n") }
     out.push("\nUse laps explain ID --source NAME with the original source and archive flags.\n")
     move out
-}
-
-// Process each source independently. An absent default installation is
-// normal in an all-source scan. Existing unreadable inputs still count.
-priv fn all_advice(opts: Options) -> Advice needs { std.sys.Env, std.sys.Fs, LocalSqlite } {
-    let advice = Advice { source: "all" }
-    for name in ["pi", "codex", "claude", "antigravity", "opencode", "copilot"] {
-        let local = opts.clone()
-        local.source = name.clone()
-        local.archive = opts.archive && (name == "pi" || name == "codex" || name == "opencode")
-        if (try default_roots(mut local, true)).is_err() {
-            advise(mut advice, History { skipped: 1 }, local)
-            continue
-        }
-        let paths = std.mem.take(mut local.roots)
-        for path in move paths {
-            if std.sys.Fs.exists(path) ?? true { local.roots.push(move path) }
-        }
-        let h = if name == "opencode" { scan_opencode(local) } else { scan(local) }
-        advise(mut advice, h, local)
-    }
-    move advice
 }
 
 priv fn show_advice(move advice: Advice, opts: Options) -> u8

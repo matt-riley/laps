@@ -1,6 +1,7 @@
 namespace laps
 
 priv struct Options {
+    sort: str = "calls", bytes_per_token: u64 = 4, usd_per_million: f64 = 1.0,
     source: str = "pi", top_level: bool = false,
     command: str = "analyse", prefix: str = "", project: str = "",
     roots: Vec<str> = [], archive: bool = false, json: bool = false,
@@ -108,7 +109,7 @@ priv fn parse_file(path: str, opts: Options, move parser: Parser) -> Parser
 
 priv fn read_session(path: str, opts: Options) -> Session
     needs { std.sys.Fs } fails { std.sys.IoError } {
-    let parser = Parser { codex: opts.source == "codex", tracker: Tracker { advising: opts.command == "recommend", detail: opts.command == "explain" } }
+    let parser = Parser { codex: opts.source == "codex", tracker: Tracker { measuring: opts.command == "waste", advising: opts.command == "recommend", detail: opts.command == "explain" } }
     let p = parse_file(path, opts, move parser)?
     complete(move p)
 }

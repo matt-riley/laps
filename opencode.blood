@@ -146,8 +146,18 @@ priv fn oc_part(mut p: Parser, part: std.json.DocNode, message: str) {
     let error = status == "error"
     let output = if !error && (name == "read" || name == "shell") { oc_output(part, state) } else { "" }
     p.tracker.time_ms = oc_time(part, state)
+    if p.tracker.measuring {
+        p.tracker.runtime_ms = -1
+        p.tracker.text_bytes = .None
+        if state.get("time") is .Some(times) {
+            p.tracker.runtime_ms = interval_ms(oc_number(times, "start") ?? -1i64, p.tracker.time_ms)
+        }
+        if field_text(state, "output").is_empty() && state.get("content") is .Some(body) {
+            p.tracker.text_bytes = .Some(text_size(body))
+        }
+    }
     if name == "shell" {
-        let check = if p.tracker.advising && state.get("input") is .Some(args) {
+        let check = if (p.tracker.advising || p.tracker.measuring) && state.get("input") is .Some(args) {
             github_check(field_text(args, "command"))
         } else { Check.Other }
         oc_shell(mut p, state, message, key, error, output, check)

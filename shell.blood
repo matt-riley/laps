@@ -31,7 +31,7 @@ priv fn shell_failure(mut t: Tracker, request: str) {
 }
 
 priv struct Command {
-    key: str, output: str, index: u64, line: u64, ok: bool, time_ms: i64,
+    key: str, output: str, index: u64, line: u64, ok: bool, time_ms: i64, preview: bool,
     streak: u64, first: u64, started_ms: i64,
 }
 
@@ -42,10 +42,16 @@ priv struct Rerun { repeat_ok: u64 = 0, compared: u64 = 0, unchanged: u64 = 0, r
 // tools. Retain both successful and failed attempts so a failure interrupts
 // a series of successes. Contents and command keys never leave the tracker.
 priv fn shell_command(mut t: Tracker, name: str, key: str, failed: bool, output: str, check: Check = .Other) -> Rerun {
-    let repeat = Rerun {}
     t.data.results += 1
     let content = if name == "read" { output.clone() } else { "" }
     observe(mut t, name, key, failed, false, content, true)
+    compare_shell(mut t, name, key, failed, output, check)
+}
+
+// Pi counts its own outer result and can use the same comparison after
+// observing it. A command with no comparable text still breaks a match.
+priv fn compare_shell(mut t: Tracker, name: str, key: str, failed: bool, output: str, check: Check) -> Rerun {
+    let repeat = Rerun {}
     if key.is_empty() { t.recent.clear(); return repeat }
     while !t.recent.is_empty() && t.data.calls - t.recent[0].index > 10 {
         let _ = t.recent.try_remove(0)
@@ -53,6 +59,10 @@ priv fn shell_command(mut t: Tracker, name: str, key: str, failed: bool, output:
     let streak = 1u64
     let first = t.line
     let started = t.time_ms
+    let same_line = 0u64
+    let same_index = 0u64
+    let same_preview = false
+    let same_ms = -1i64
     let i = t.recent.len()
     while !failed && i > 0 {
         i -= 1
@@ -68,6 +78,10 @@ priv fn shell_command(mut t: Tracker, name: str, key: str, failed: bool, output:
                     let rule = if check is .Other { "unchanged_shell" } else { "github_checks" }
                     signal(mut t, rule, prev.line)
                 }
+                same_line = prev.line
+                same_index = prev.index
+                same_ms = prev.time_ms
+                same_preview = prev.preview
                 repeat.unchanged += 1
                 action = "same output"
                 // Preserve one example even for interleaved polling, but
@@ -96,8 +110,13 @@ priv fn shell_command(mut t: Tracker, name: str, key: str, failed: bool, output:
         }
         break
     }
+    if t.measuring && same_line > 0 {
+        let github = if check is .Other { false } else { true }
+        let bytes = t.text_bytes ?? output.len()
+        duplicate(mut t, name == "read", github, same_line, same_index, same_ms, bytes, same_preview)
+    }
     t.recent.push(Command {
-        key: key.clone(), output: output.clone(), index: t.data.calls, line: t.line, ok: !failed,
+        key: key.clone(), output: output.clone(), index: t.data.calls, line: t.line, ok: !failed, preview: t.preview,
         time_ms: t.time_ms, streak, first, started_ms: started,
     })
     repeat

@@ -120,7 +120,7 @@ priv fn oc_sessions(db: u64, table: str, tables: Set<str>, mut h: History, opts:
             h.filtered += 1
             continue
         }
-        let p = Parser { tracker: Tracker { advising: opts.command == "recommend", data: move session, detail: opts.command == "explain" } }
+        let p = Parser { tracker: Tracker { measuring: opts.command == "waste", advising: opts.command == "recommend", data: move session, detail: opts.command == "explain" } }
         if classic { oc_rows(db, OC_LEGACY, id, mut p)? }
         if p.tracker.line == 0 && modern { oc_rows(db, query, id, mut p)? }
         h.sessions.push(complete(move p))

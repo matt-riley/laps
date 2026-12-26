@@ -1,0 +1,159 @@
+namespace laps
+
+test "waste parses explicit pricing and rejects misplaced options, bad rates and mixed roots" {
+    let o = options(["waste","--source","all","--with-archive","--bytes-per-token","3","--usd-per-million","2.5","--top","2","--sort","time"], 0)?
+    assert o.usd_per_million == 2.5 && o.bytes_per_token == 3 && o.archive && o.sort == "time"
+    assert (try options(["waste","--usd-per-million","-1"], 0)).is_err()
+    assert (try options(["waste","--usd-per-million","NaN"], 0)).is_err()
+    assert (try options(["waste","--bytes-per-token","0"], 0)).is_err()
+    assert (try options(["waste","--source","all","--root","/test"], 0)).is_err()
+    assert (try options(["recommend","--usd-per-million","2"], 0)).is_err()
+    assert (try options(["analyse","--sort","tokens"], 0)).is_err()
+    assert (try options(["waste","--sort","cost"], 0)).is_err()
+}
+
+test "waste counts a read shell overlap once and prices only repeated text" {
+    let t = Tracker { measuring: true, line: 1, time_ms: 0, runtime_ms: 800 }
+    codex_command(mut t, "read", "secret", false, "hello")
+    t.line = 3
+    t.time_ms = 60000
+    t.runtime_ms = 20
+    codex_command(mut t, "read", "secret", false, "hello")
+    t.line = 4
+    t.time_ms = 120001
+    t.runtime_ms = -1
+    codex_command(mut t, "read", "secret", false, "hello")
+    let h = History { sessions: [move t.data] }
+    let opts = Options { source: "codex", command: "waste", usd_per_million: 2.5 }
+    let report = waste_report(opts)
+    measure(mut report, h, opts)
+    rank_waste(mut report, opts)
+    let m = report.totals
+    assert m.repeats == 2 && m.reads == 2 && m.shell == 0 && m.bytes == 10
+    assert m.timed == 1 && m.runtime_ms == 20 && m.adjacent == 1 && m.adjacent_ms == 60000
+    assert m.estimated_tokens == 3 && m.scenario_usd == 0.0000075
+    assert report.top[0].previous_line == 1 && report.top[0].line == 3
+    assert !print_waste(report, true).contains("secret") && !print_waste(report, false).contains("hello")
+}
+
+test "waste rejects changed, failed, missing, same-batch and truncated repeats" {
+    let t = Tracker { measuring: true, line: 1 }
+    observe(mut t, "read", "a", false, false, "x")
+    observe(mut t, "read", "a", false, false, "x")
+    t.line = 2
+    observe(mut t, "read", "a", false, false, "y")
+    boundary(mut t, "turn")
+    t.line = 3
+    observe(mut t, "read", "a", false, false, "y")
+    for i in 4..6u64 {
+        t.line = i
+        codex_command(mut t, "shell", "y", false, "")
+        codex_command(mut t, "shell", "z", true, "")
+    }
+    assert t.data.duplicates.is_empty()
+    let doc = std.json.Doc.parse(r#"{"command":["gh","pr","checks"],"cwd":"/test","exit_code":0,"aggregated_output":"... command output truncated for persistence ..."}"#)?
+    for i in 6..8u64 {
+        t.line = i
+        codex_tool(mut t, doc.root(), "CommandExecution")
+    }
+    let opts = Options { command: "waste", source: "codex" }
+    let report = waste_report(opts)
+    let h = History { skipped: 1, sessions: [move t.data] }
+    measure(mut report, h, opts)
+    assert report.partial && report.repeat_failures_excluded == 1 && report.previews_excluded == 1
+    assert report.top.is_empty() && report.totals.repeats == 0
+}
+
+test "waste handles timing fallback, missing clocks and backwards intervals" {
+    let d = std.json.Doc.parse(r#"{"started_at_ms":101,"completed_at_ms":120,"duration":{"secs":2,"nanos":5000000}}"#)?
+    assert codex_runtime(d.root(), d.root()) == 19
+    let empty = std.json.Doc.parse("{}")?
+    assert codex_runtime(empty.root(), d.root()) == 2005
+    assert codex_runtime(empty.root(), empty.root()) == -1
+    assert interval_ms(-1, 5000) == -1 && interval_ms(20, 10) == -1
+    assert interval_ms(10, 10) == 0 && interval_ms(0, 86400001) == -1
+}
+
+test "waste keeps Pi usage separate and excludes shared model responses and opaque results" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("/test.jsonl", """
+{"type":"session","id":"example"}
+{"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","name":"read","id":"a","arguments":{"path":"hidden"}}]}}
+{"type":"message","message":{"role":"toolResult","toolName":"read","toolCallId":"a","content":[{"type":"text","text":"abc"}]}}
+{"type":"message","message":{"role":"assistant","usage":{"totalTokens":110,"cacheRead":100,"cost":{"total":0.25}},"content":[{"type":"toolCall","name":"read","id":"b","arguments":{"path":"hidden"}}]}}
+{"type":"message","message":{"role":"toolResult","toolName":"read","toolCallId":"b","content":[{"type":"text","text":"abc"}]}}
+{"type":"message","message":{"role":"assistant","usage":{"totalTokens":120,"cost":{"total":0.5}},"content":[{"type":"toolCall","name":"read","id":"c","arguments":{"path":"hidden"}},{"type":"toolCall","name":"other","id":"d"}]}}
+{"type":"message","message":{"role":"toolResult","toolName":"read","toolCallId":"c","content":[{"type":"text","text":"abc"}]}}
+{"type":"message","message":{"role":"toolResult","toolName":"codemode"}}
+""")?
+        let opts = Options { roots: ["/test.jsonl"], command: "waste" }
+        let report = waste_report(opts)
+        let h = scan(opts)
+        measure(mut report, h, opts)
+        rank_waste(mut report, opts)
+        assert report.totals.bytes == 6 && report.totals.repeats == 2
+        assert report.totals.pi_responses == 1 && report.totals.pi_priced == 1
+        assert report.totals.pi_tokens == 110 && report.totals.pi_cached == 100
+        assert report.totals.pi_logged_usd == 0.25 && report.totals.scenario_usd == 0.000002
+        assert !print_waste(report, true).contains("hidden")
+        opts.command = "analyse"
+        assert scan(opts).sessions[0].duplicates.is_empty()
+    }
+}
+
+test "waste sorts session examples without changing report totals or adding nontext blocks" {
+    let a = Tracker { measuring: true, data: Session { id: "small" }, runtime_ms: 80 }
+    let b = Tracker { measuring: true, data: Session { id: "large" }, runtime_ms: 20 }
+    for i in 1..3u64 {
+        a.line = i
+        b.line = i
+        codex_command(mut a, "shell", "a", false, "one")
+        codex_command(mut b, "shell", "b", false, "longer")
+    }
+    let h = History { sessions: [move a.data, move b.data] }
+    let opts = Options { sort: "time", top: 1 }
+    let first = waste_report(opts)
+    measure(mut first, h, opts)
+    rank_waste(mut first, opts)
+    assert first.top.len() == 1 && first.top[0].id == "small" && first.totals.runtime_ms == 100
+    opts.sort = "tokens"
+    let second = waste_report(opts)
+    measure(mut second, h, opts)
+    rank_waste(mut second, opts)
+    assert second.top[0].id == "large" && second.totals.estimated_tokens == 3
+    let doc = std.json.Doc.parse(r#"[{"type":"text","text":"hé"},{"type":"image","data":"ignored"}]"#)?
+    assert text_size(doc.root()) == 3
+}
+
+test "waste compares direct Pi bash results within a turn and rejects placeholders" {
+    let p = Parser { tracker: Tracker { measuring: true }, header: true }
+    let command = std.json.Doc.parse(r#"{"content":[{"type":"toolCall","name":"bash","id":"b","arguments":{"command":"gh pr checks"}}]}"#)?
+    let ok = std.json.Doc.parse(r#"{"toolName":"bash","toolCallId":"b","content":[{"type":"text","text":"fixed"}]}"#)?
+    let user = std.json.Doc.parse(r#"{"type":"message","message":{"role":"user"}}"#)?
+    let empty = std.json.Doc.parse(r#"{"toolName":"bash","toolCallId":"b","content":"(no output)"}"#)?
+    for i in 1..7u64 {
+        p.tracker.line = i
+        if i == 3 { record(mut p, user.root()) }
+        remember(mut p, command.root())
+        if i == 4 || i == 5 { result(mut p, empty.root()) }
+        else { result(mut p, ok.root()) }
+    }
+    let ds = p.tracker.data.duplicates
+    assert ds.len() == 1 && ds[0].github && ds[0].bytes == 5 && ds[0].line == 2
+}
+
+test "waste ignores a match when only the previous copy is marked truncated" {
+    let t = Tracker { measuring: true, preview: true, line: 1 }
+    codex_command(mut t, "read", "a", false, "x")
+    t.preview = false
+    t.line = 2
+    codex_command(mut t, "read", "a", false, "x")
+    t.line = 3
+    codex_command(mut t, "read", "a", false, "x")
+    let opts = Options { command: "waste", source: "codex" }
+    let report = waste_report(opts)
+    let h = History { sessions: [move t.data] }
+    measure(mut report, h, opts)
+    assert report.previews_excluded == 1 && report.totals.repeats == 1
+    assert report.top[0].previous_line == 2 && report.top[0].line == 3
+}

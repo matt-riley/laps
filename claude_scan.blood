@@ -74,7 +74,7 @@ priv fn scan_claude(opts: Options) -> History needs { std.sys.Fs } {
         if !selected(file.meta, opts) { h.filtered += 1; continue }
         let parser = Parser {
             header: true, claude: move state,
-            tracker: Tracker { advising: opts.command == "recommend", detail: opts.command == "explain", data: move file.meta },
+            tracker: Tracker { measuring: opts.command == "waste", advising: opts.command == "recommend", detail: opts.command == "explain", data: move file.meta },
         }
         let .Ok(p) = try parse_file(file.path, opts, move parser) else { h.skipped += 1; continue }
         if !p.header { h.skipped += 1; continue }

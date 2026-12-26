@@ -120,6 +120,17 @@ HOME="$fixture" "$exe" recommend --source all --with-archive --repeat-limit 2 --
   .recommendations[0].sources[0].example.first == 1 and .recommendations[0].sources[0].example.last == 2'
 "$exe" recommend --source codex --with-archive --json | jq -e '.matched == 0 and .coverage[0].calls == 2'
 
+HOME="$fixture" "$exe" waste --source all --with-archive --sort tokens --top 2 --json | jq -e '
+  .source == "all" and (.sources | length) == 6 and .partial == false and
+  .sessions_with_repeats == 4 and .totals.repeats == 4 and .totals.reads == 4 and
+  .totals.bytes == 27 and .totals.estimated_tokens == 7 and .totals.timed == 0 and
+  .repeat_failures_excluded == 1 and (.top | length) == 2 and
+  (tostring | test("private|secret|hidden") | not)'
+"$exe" waste --source codex --with-archive --bytes-per-token 2 --usd-per-million 2.5 --json | jq -e '
+  .totals.estimated_tokens == 3 and .totals.scenario_usd == 0.0000075 and
+  .top[0].previous_line == 2 and .top[0].line == 3'
+"$exe" waste --source claude --json | jq -e '.totals.repeats == 0 and .top == []'
+
 mkdir -p "$COPILOT_HOME/session-state/missing"
 cat > "$COPILOT_HOME/session-state/missing/events.jsonl" <<'JSONL'
 {"type":"session.start","data":{"sessionId":"missing","context":{"cwd":"/private/demo"}}}
@@ -138,3 +149,7 @@ status=0
 "$exe" recommend --source copilot --json > "$fixture/partial.json" || status=$?
 test "$status" = 1
 jq -e '.partial and .coverage[0].invalid == 1 and .matched == 1' "$fixture/partial.json"
+status=0
+"$exe" waste --source copilot --json > "$fixture/partial.json" || status=$?
+test "$status" = 1
+jq -e '.partial and .sources[0].coverage.invalid == 1 and .totals.repeats == 1' "$fixture/partial.json"

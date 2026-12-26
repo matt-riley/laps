@@ -21,6 +21,7 @@ priv fn call_key(call: std.json.DocNode, tool: str) -> str {
 priv fn remember(mut p: Parser, m: std.json.DocNode) {
     let .Some(content) = m.get("content") else { return }
     if !content.is_array() { return }
+    let usage = if p.tracker.measuring { pi_usage(m, content) } else { PiUsage {} }
     let it = content.elems()
     while it.next(content) is .Some(c) {
         if !c.is_object() || field_text(c, "type") != "toolCall" { continue }
@@ -29,7 +30,8 @@ priv fn remember(mut p: Parser, m: std.json.DocNode) {
         let id = field_text(c, "id")
         if !id.is_empty() {
             let key = call_key(c, name)
-            p.pending.insert(move id, Pending { name, key })
+            let check = if p.tracker.measuring && name == "bash" { github_check(key) } else { Check.Other }
+            p.pending.insert(move id, Pending { name, key, usage, check })
         }
     }
 }
@@ -65,6 +67,7 @@ priv fn result(mut p: Parser, m: std.json.DocNode) {
     if name.is_empty() { invalid(mut p.tracker); return }
     outer_result(mut p.tracker, name)
     if name == "codemode" {
+        p.tracker.recent.clear()
         p.tracker.data.wrappers += 1
         if m.get("nestedCalls") is .Some(block) && block.is_object() {
             expand(mut p.tracker, block)
@@ -76,17 +79,33 @@ priv fn result(mut p: Parser, m: std.json.DocNode) {
     }
     let error = if m.get("isError") is .Some(e) { e.as_bool() ?? false } else { false }
     let key = ""
+    p.tracker.preview = false
+    p.tracker.usage = PiUsage {}
+    p.tracker.text_bytes = .None
+    let check = Check.Other
     if p.pending.remove(field_text(m, "toolCallId")) is .Some(item) && item.name == name {
         key = item.key.clone()
+        p.tracker.usage = item.usage
+        check = item.check
     }
     let content = ""
     if name == "read" && !error && m.get("content") is .Some(value) && !value.is_null() {
         content = value.encode()
+        if p.tracker.measuring {
+            p.tracker.text_bytes = .Some(text_size(value))
+            if m.get("details") is .Some(d) && d.get("truncation") is .Some(cut) {
+                p.tracker.preview = flag_value(cut, "truncated")
+            }
+        }
     }
     if p.tracker.advising && error && name == "bash" && m.get("content") is .Some(body) {
         shell_issue(mut p.tracker, .Other, .None, body.encode())
     }
     observe(mut p.tracker, name, key, error, false, content)
+    if p.tracker.measuring && name == "bash" {
+        let output = if error { "" } else { pi_shell_text(m) }
+        let _ = compare_shell(mut p.tracker, name, key, error, output, check)
+    }
 }
 
 priv fn record(mut p: Parser, obj: std.json.DocNode) {
@@ -126,6 +145,7 @@ priv fn record(mut p: Parser, obj: std.json.DocNode) {
             // count a repeated request across turns as a redundant operation.
             end_sequence(mut p.tracker)
             p.tracker.failed.clear()
+            p.tracker.recent.clear()
             p.tracker.reads.clear()
         }
         "" => invalid(mut p.tracker),

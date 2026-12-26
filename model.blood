@@ -33,6 +33,8 @@ priv struct Event {
 @derive(std.Json)
 priv struct Session {
     @std.Json(omit_empty)
+    duplicates: Vec<Duplicate> = [],
+    @std.Json(omit_empty)
     signals: Vec<Signal> = [],
     copilot: CopilotStats = CopilotStats {},
     opencode: OpenCodeStats = OpenCodeStats {},
@@ -56,10 +58,11 @@ priv struct Session {
 @derive(Copy)
 priv struct Failure { index: u64, line: u64 }
 
-priv struct Seen { line: u64, content: str }
+priv struct Seen { preview: bool, line: u64, content: str, index: u64, time_ms: i64 }
 
 priv struct Tracker {
-    advising: bool = false,
+    measuring: bool = false, preview: bool = false, runtime_ms: i64 = -1, usage: PiUsage = PiUsage {},
+    text_bytes: Option<u64> = .None, advising: bool = false,
     failures: FailureRun = FailureRun {}, start_ms: i64 = -1, requests: Set<str> = Set.new(),
     data: Session = Session {},
     detail: bool = false, line: u64 = 0, time_ms: i64 = -1,
@@ -127,6 +130,9 @@ priv fn observe(mut t: Tracker, name: str, key: str, error: bool, nested: bool, 
     if error { t.data.errors += 1 }
     let prior = 0u64
     let action = ""
+    let index = 0u64
+    let prior_preview = false
+    let prior_ms = -1i64
     if reader(name) || readonly {
         extend(mut t.run, t.line)
         if name == "read" && !error {
@@ -136,6 +142,9 @@ priv fn observe(mut t: Tracker, name: str, key: str, error: bool, nested: bool, 
                     t.run.repeats += 1
                     t.data.rereads += 1
                     prior = prev.line
+                    index = prev.index
+                    prior_ms = prev.time_ms
+                    prior_preview = prev.preview
                     action = "reread"
                     if !content.is_empty() && !prev.content.is_empty() {
                         t.data.comparable += 1
@@ -145,12 +154,16 @@ priv fn observe(mut t: Tracker, name: str, key: str, error: bool, nested: bool, 
                         } else { action = "changed output" }
                     }
                 }
-                t.reads.insert(key.clone(), Seen { line: t.line, content: content.clone() })
+                t.reads.insert(key.clone(), Seen { preview: t.preview, line: t.line, content: content.clone(), index: t.data.calls, time_ms: t.time_ms })
             } else { t.data.missing_args += 1 }
         }
     } else {
         finish(mut t.run, mut t.data.runs, name)
         t.reads.clear()
+    }
+    if t.measuring && action == "same output" {
+        let bytes = t.text_bytes ?? content.len()
+        duplicate(mut t, true, false, prior, index, prior_ms, bytes, prior_preview)
     }
     if name == "read" && !error && !key.is_empty() {
         consecutive(mut t, key, action == "same output")

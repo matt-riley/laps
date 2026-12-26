@@ -6,12 +6,13 @@ priv const HELP: str = """
 laps   •   local Pi, Codex, Claude Code, Antigravity, OpenCode and GitHub Copilot CLI profiler
 
   laps analyse [--top N]
+  laps waste [--source all] [--sort calls|time|tokens] [--top N]
   laps recommend [--source all] [--top N] [--repeat-limit N]
   laps explain SESSION_PREFIX [--top N]
   laps simulate [--read-limit 20,30,40,50]
 
   --source NAME     pi (default), codex, claude, antigravity (agy), opencode or copilot.
-                    Use all with recommend to scan installed sources.
+                    Use all with recommend or waste to scan installed sources.
                     Copilot reads ~/.copilot/session-state and respects COPILOT_HOME.
                     OpenCode reads ~/.local/share/opencode/opencode.db
                     and respects XDG_DATA_HOME and OPENCODE_DB.
@@ -25,6 +26,8 @@ laps   •   local Pi, Codex, Claude Code, Antigravity, OpenCode and GitHub Copi
   --project NAME    Match the session's working directory basename.
   --json            Machine-readable output. Explain includes all events.
   --top N           Rows per ranking (default 5).
+  --bytes-per-token N   Waste estimate, UTF-8 bytes per token (default 4).
+  --usd-per-million N   Waste scenario, USD per million input tokens (default 1).
   --read-limit LIST Test positive thresholds, one alert per read-only run.
   --repeat-limit N  Consecutive reads for simulate or recommend (default 3).
   -h, --help        Show help.
@@ -66,8 +69,8 @@ priv fn options(args: Vec<str>, now: i64) -> Options fails { Usage } {
         }
         o.prefix = args[1].clone()
         i += 1
-    } else if o.command != "analyse" && o.command != "simulate" && o.command != "recommend" {
-        fail Usage { message: "Expected analyse, explain, simulate or recommend" }
+    } else if o.command != "analyse" && o.command != "simulate" && o.command != "recommend" && o.command != "waste" {
+        fail Usage { message: "Expected analyse, explain, simulate, recommend or waste" }
     }
     while i < args.len() {
         let flag = args[i]
@@ -94,6 +97,22 @@ priv fn options(args: Vec<str>, now: i64) -> Options fails { Usage } {
             "--project" => o.project = v.clone(),
             "--since" => o.cutoff = since(v, now)?,
             "--top" => o.top = positive(v)?,
+            "--sort" => {
+                if o.command != "waste" || (v != "calls" && v != "time" && v != "tokens") {
+                    fail Usage { message: "Use --sort calls, time or tokens with waste" }
+                }
+                o.sort = v.clone()
+            }
+            "--bytes-per-token" => {
+                if o.command != "waste" { fail Usage { message: "Use --bytes-per-token with waste" } }
+                o.bytes_per_token = positive(v)?
+            }
+            "--usd-per-million" => {
+                if o.command != "waste" { fail Usage { message: "Use --usd-per-million with waste" } }
+                let rate = std.num.parse_f64(v) ?? -1.0
+                if !(rate >= 0.0 && rate <= 1000000.0) { fail Usage { message: "Choose a USD rate from 0 to 1000000" } }
+                o.usd_per_million = rate
+            }
             "--repeat-limit" => {
                 if o.command != "simulate" && o.command != "recommend" { fail Usage { message: "Use --repeat-limit with simulate or recommend" } }
                 o.repeat_limit = positive(v)?
@@ -111,8 +130,8 @@ priv fn options(args: Vec<str>, now: i64) -> Options fails { Usage } {
             _ => fail Usage { message: "Unknown option ${label(flag)}" },
         }
     }
-    if o.source == "all" && (o.command != "recommend" || !o.roots.is_empty()) {
-        fail Usage { message: "Use --source all with recommend and default roots only" }
+    if o.source == "all" && ((o.command != "recommend" && o.command != "waste") || !o.roots.is_empty()) {
+        fail Usage { message: "Use --source all with recommend or waste and default roots only" }
     }
     if o.top_level && o.source == "pi" { fail Usage { message: "Pi does not support --top-level" } }
     if o.archive && o.source == "antigravity" {
@@ -204,6 +223,31 @@ priv fn default_roots(mut opts: Options, multi: bool) needs { std.sys.Env, std.s
         }, std.sys.Env.var("COPILOT_HOME") ?? "", multi)?
 }
 
+// Scan one installation at a time. Missing default roots are normal when
+// combining agents. Existing unreadable inputs still make a partial report.
+priv fn all_sources(opts: Options) -> u8
+    needs { std.sys.Env, std.sys.Fs, LocalSqlite, std.sys.Stdio } fails { std.sys.IoError } {
+    let advice = Advice { source: "all" }
+    let waste = waste_report(opts)
+    for name in ["pi", "codex", "claude", "antigravity", "opencode", "copilot"] {
+        let local = opts.clone()
+        local.source = name.clone()
+        local.archive = opts.archive && (name == "pi" || name == "codex" || name == "opencode")
+        let h = History { skipped: 1 }
+        if (try default_roots(mut local, true)).is_ok() {
+            let paths = std.mem.take(mut local.roots)
+            for path in move paths {
+                if std.sys.Fs.exists(path) ?? true { local.roots.push(move path) }
+            }
+            h = if name == "opencode" { scan_opencode(local) } else { scan(local) }
+        }
+        if opts.command == "waste" { measure(mut waste, h, local) }
+        else { advise(mut advice, h, local) }
+    }
+    if opts.command == "waste" { return show_waste(move waste, opts)? }
+    show_advice(move advice, opts)?
+}
+
 priv fn run_cli(args: Vec<str>) -> u8
     needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Env, LocalSqlite }
     fails { Usage, std.sys.IoError } {
@@ -214,8 +258,7 @@ priv fn run_cli(args: Vec<str>) -> u8
     if args.contains("--version") { std.sys.Stdio.write_out("laps $VERSION\n")?; return 0 }
     let opts = options(args, std.sys.Clock.wall().ns)?
     if opts.source == "all" {
-        let advice = all_advice(opts)
-        return show_advice(move advice, opts)?
+        return all_sources(opts)?
     }
     default_roots(mut opts, false)?
     let oc = opts.source == "opencode"
@@ -229,6 +272,11 @@ priv fn run_cli(args: Vec<str>) -> u8
     }
     if opts.command == "explain" && h.sessions.len() > 1 {
         fail Usage { message: "Ambiguous prefix (${h.sessions.len()} sessions). Give more characters" }
+    }
+    if opts.command == "waste" {
+        let waste = waste_report(opts)
+        measure(mut waste, h, opts)
+        return show_waste(move waste, opts)?
     }
     if opts.command == "recommend" {
         let advice = Advice { source: opts.source.clone() }

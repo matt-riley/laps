@@ -2,8 +2,9 @@
 
 Explore tool use in Pi, Codex, Claude Code, Antigravity, OpenCode and
 GitHub Copilot CLI on your machine. Find repeated file reads,
-shell retries and unchanged command results. Get recommendations for
-recurring problems and replay read-only thresholds against the same history.
+shell retries and unchanged command results. Estimate the time and token
+cost of repeats, get recommendations for recurring problems and replay
+read-only thresholds against the same history.
 Written in Blood with a small C binding to the system SQLite library.
 
 ## Install
@@ -23,6 +24,7 @@ package is `libsqlite3-0`.
 ```sh
 laps analyse
 laps recommend --source all --since 30d
+laps waste --source all --since 30d
 laps analyse --since 30d --top 10
 laps simulate --read-limit 10,20,30,40 --repeat-limit 3
 laps analyse --project my-repo --json
@@ -51,6 +53,48 @@ possible, and gives the earlier JSONL line or OpenCode row for repeats. In JSON 
 `detail.events` has one event per completed call with its 1-based source
 line or row and the enclosing result's Unix time in milliseconds, or -1 if unknown.
 
+### Waste estimates
+
+```sh
+laps waste
+laps waste --source all --with-archive --sort time
+laps waste --source all --since 30d --sort tokens --top 10 --json
+laps waste --source codex --project my-repo --bytes-per-token 3 --usd-per-million 2.50
+```
+
+`waste` looks for successful calls that repeated a result on a different
+line or row. A read must match a previous read in the same read-only run.
+A shell command must match its nearest invocation within the previous ten
+completed calls. Both need the same request key and identical, nonempty
+captured output. A shell read can qualify both ways and counts once. Laps
+skips the first copy, failed calls, missing text and recognised truncated
+previews. It can compare direct Pi Bash results here, while opaque wrappers
+and nested calls without individual results contribute no estimate.
+
+- **Tool time** sums recorded durations for matched calls in Codex, Copilot
+  and OpenCode where available. Check `timed` for coverage. Parallel work can
+  overlap. **Adjacent gaps** measure time between matching consecutive results
+  up to 60 seconds apart, including waits and model work. The two measures
+  overlap. Neither tells you how long a person waited.
+- **Output tokens** approximate the size of repeated text. Laps divides UTF-8
+  bytes by `--bytes-per-token` (default 4) and rounds up once per aggregate.
+  **Scenario USD** assumes the output was sent once at `--usd-per-million`
+  (default 1, an illustrative input rate). Tools can filter output. Generation,
+  context replay, caching and subscription pricing are outside this scenario.
+- **Pi usage** is separate. For a Pi response requesting just one repeated
+  call, Laps reports the whole response's logged token usage, including cache
+  reads, and any logged USD cost. That includes the surrounding context.
+  Do not add those figures to the output estimate.
+
+Polling and verification can be useful. Review examples before changing a
+workflow. Actual savings are unknown. Use `--sort calls` (default), `time`
+or `tokens` to rank sessions by repeats, recorded runtime or repeated bytes.
+`--top` limits examples only. Each example gives the first matching pair of
+lines or rows for use with `explain`. JSON includes `totals`, per-source
+coverage and estimates in `sources`, `top` sessions and a `partial` flag.
+The report keeps commands, arguments and result text private. Project labels
+and session IDs can still be sensitive.
+
 ### Recommendations
 
 ```sh
@@ -67,8 +111,8 @@ with the example's individual `--source` and the same archive and root settings.
 The example spans the first and last relevant results in the selected session.
 Intervening lines can include unrelated work.
 
-Pi remains the default. Only `recommend` accepts `--source all`. It scans
-the installed sources in turn, combines matching rules and reports coverage
+Pi remains the default. Both `recommend` and `waste` accept `--source all`.
+They scan the installed sources in turn and report coverage
 for all six. Missing installations are normal. `--with-archive` adds available
 Pi and Codex archives and archived OpenCode sessions. `--top-level` keeps
 Pi and excludes identified subagents elsewhere. For `--root`, select one
@@ -173,7 +217,7 @@ outside this scanner.
   or invalid records, or a write error. Exit 2 means invalid arguments,
   missing or ambiguous selection, or no matching sessions. Coverage counters
   disclose gaps in the recorded telemetry even on success. A combined
-  recommendation scan reports empty sources and succeeds when no history
+  `recommend` or `waste` scan reports empty sources and succeeds when no history
   is available.
 
 ## How GitHub Copilot CLI is counted

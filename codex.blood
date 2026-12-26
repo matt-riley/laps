@@ -65,7 +65,10 @@ priv fn codex_tool(mut t: Tracker, item: std.json.DocNode, kind: str) {
         if status.is_empty() && exit.is_none() { invalid(mut t); return }
         let error = failed || (exit ?? 0i64) != 0
         let output = if error { "" } else { field_text(item, "aggregated_output") }
-        let check = if t.advising { codex_check(item) } else { Check.Other }
+        if t.measuring {
+            t.preview = flag_value(item, "truncated") || output.contains("... command output truncated for persistence ...")
+        }
+        let check = if t.advising || t.measuring { codex_check(item) } else { Check.Other }
         if t.advising && error { shell_issue(mut t, check, exit, field_text(item, "aggregated_output")) }
         codex_command(mut t, command_kind(item), command_key(item), error, output, check)
         return
@@ -157,6 +160,7 @@ priv fn codex_record(mut p: Parser, obj: std.json.DocNode) {
         return
     }
     p.tracker.time_ms = stamp_ms(obj)
+    if p.tracker.measuring { p.tracker.runtime_ms = codex_runtime(event, item) }
     codex_tool(mut p.tracker, item, tool)
 }
 

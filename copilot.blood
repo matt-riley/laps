@@ -9,7 +9,7 @@ priv struct CopilotStats {
 }
 
 priv struct CopilotCall {
-    check: Check = .Other, thread: u64, message: str = "", name: str = "", key: str = "",
+    start_ms: i64 = -1, check: Check = .Other, thread: u64, message: str = "", name: str = "", key: str = "",
 }
 
 // CLI sessions interleave tool results from multiple agents in one file.
@@ -39,7 +39,7 @@ priv fn copilot_header(mut p: Parser, obj: std.json.DocNode, data: std.json.DocN
     let started = field_text(data, "startTime")
     if started.is_empty() { started = field_text(obj, "timestamp") }
     let meta = Session { id, project: label(std.path.file_name(cwd) ?? "?"), started: label(started) }
-    p.copilot.threads.push(Tracker { advising: p.tracker.advising, detail: p.tracker.detail, data: move meta })
+    p.copilot.threads.push(Tracker { measuring: p.tracker.measuring, advising: p.tracker.advising, detail: p.tracker.detail, data: move meta })
     p.header = true
 }
 
@@ -60,7 +60,8 @@ priv fn copilot_thread(mut state: CopilotState, obj: std.json.DocNode, data: std
     }
     let detail = state.threads[0].detail
     let advising = state.threads[0].advising
-    state.threads.push(Tracker { advising, detail, data: move meta })
+    let measuring = state.threads[0].measuring
+    state.threads.push(Tracker { measuring, advising, detail, data: move meta })
     i
 }
 
@@ -95,7 +96,8 @@ priv fn copilot_tool(mut p: Parser, obj: std.json.DocNode, data: std.json.DocNod
         call.name = copilot_name(data)
         if call.name.is_empty() { parser_gap(mut p); return }
         call.key = copilot_key(data, call.name)
-        if p.tracker.advising && call.name == "shell" && data.get("arguments") is .Some(args) {
+        if p.tracker.measuring { call.start_ms = stamp_ms(obj) }
+        if (p.tracker.advising || p.tracker.measuring) && call.name == "shell" && data.get("arguments") is .Some(args) {
             call.check = github_check(field_text(args, "command"))
         }
         p.copilot.threads[call.thread].data.has_requests = true
@@ -114,6 +116,7 @@ priv fn copilot_tool(mut p: Parser, obj: std.json.DocNode, data: std.json.DocNod
     let .Some(ok) = status.as_bool() else { parser_gap(mut p); return }
     p.copilot.threads[i].line = p.tracker.line
     p.copilot.threads[i].time_ms = stamp_ms(obj)
+    if p.tracker.measuring { p.copilot.threads[i].runtime_ms = interval_ms(call.start_ms, stamp_ms(obj)) }
     copilot_result(mut p.copilot.threads[i], call, data, ok)
 }
 
@@ -146,7 +149,7 @@ priv fn copilot_record(mut p: Parser, obj: std.json.DocNode) {
 
 priv fn scan_copilot(mut h: History, path: str, opts: Options) needs { std.sys.Fs } {
     let parser = Parser {
-        copilot: CopilotState { active: true }, tracker: Tracker { advising: opts.command == "recommend", detail: opts.command == "explain" },
+        copilot: CopilotState { active: true }, tracker: Tracker { measuring: opts.command == "waste", advising: opts.command == "recommend", detail: opts.command == "explain" },
     }
     let .Ok(p) = try parse_file(path, opts, move parser) else { h.skipped += 1; return }
     if !p.header { h.skipped += 1; return }

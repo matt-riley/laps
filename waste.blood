@@ -1,0 +1,199 @@
+namespace laps
+
+// Attribution is deliberately narrow. Only a Pi assistant message asking for
+// a single tool can contribute its own usage and logged model cost. The
+// output-size scenario is independent of those whole-response figures.
+@derive(Copy, std.Json)
+priv struct PiUsage {
+    tokens: u64 = 0, cached: u64 = 0, usd: f64 = -1.0,
+}
+
+priv fn pi_usage(m: std.json.DocNode, blocks: std.json.DocNode) -> PiUsage {
+    let .Some(usage) = m.get("usage") else { return PiUsage {} }
+    let calls = 0u64
+    let it = blocks.elems()
+    while it.next(blocks) is .Some(c) {
+        if field_text(c, "type") == "toolCall" { calls += 1 }
+    }
+    if calls != 1 { return PiUsage {} }
+    let .Some(total) = usage.get("totalTokens") else { return PiUsage {} }
+    let tokens = total.as_u64() ?? 0u64
+    if tokens == 0 || tokens > 1000000000 { return PiUsage {} }
+    let result = PiUsage { tokens }
+    if usage.get("cacheRead") is .Some(n) {
+        let cached = n.as_u64() ?? 0u64
+        if cached <= tokens { result.cached = cached }
+    }
+    if usage.get("cost") is .Some(cost) && cost.get("total") is .Some(value) && value.as_f64() is .Some(usd) {
+        if usd >= 0.0 && usd <= 1000000.0 { result.usd = usd }
+    }
+    result
+}
+
+priv fn pi_shell_text(m: std.json.DocNode) -> str {
+    if m.get("details") is .Some(d) && (d.get("truncation").is_some() || d.get("fullOutputPath").is_some()) { return "" }
+    let .Some(body) = m.get("content") else { return "" }
+    let text = ""
+    if body.is_array() {
+        let it = body.elems()
+        while it.next(body) is .Some(block) {
+            if field_text(block, "type") != "text" { return "" }
+            text.push(field_text(block, "text"))
+        }
+    } else { text = body.as_str() ?? "" }
+    if text.trim().is_empty() || text.trim() == "(no output)" { return "" }
+    move text
+}
+
+priv fn text_size(content: std.json.DocNode) -> u64 {
+    if content.as_str() is .Some(text) { return text.len() }
+    if !content.is_array() { return 0 }
+    let n = 0u64
+    let it = content.elems()
+    while it.next(content) is .Some(block) {
+        if field_text(block, "type") == "text" { n += field_text(block, "text").len() }
+    }
+    n
+}
+
+// Recorded intervals only. Never use time between unrelated messages as a
+// substitute for execution time. Reject backwards or implausibly long spans.
+priv fn interval_ms(start: i64, end: i64) -> i64 {
+    if start < 0 || end < start || end - start > 86400000 { return -1 }
+    end - start
+}
+
+priv fn codex_runtime(event: std.json.DocNode, item: std.json.DocNode) -> i64 {
+    let span = interval_ms(oc_number(event, "started_at_ms") ?? -1i64, oc_number(event, "completed_at_ms") ?? -1i64)
+    if span >= 0 { return span }
+    let .Some(duration) = item.get("duration") else { return -1 }
+    let secs = oc_number(duration, "secs") ?? -1i64
+    let nanos = oc_number(duration, "nanos") ?? 0i64
+    if secs < 0 || secs >= 86400 || nanos < 0 || nanos >= 1000000000 { return -1 }
+    secs * 1000 + nanos / 1000000
+}
+
+@derive(std.Json)
+priv struct Duplicate {
+    index: u64, previous_line: u64, line: u64, read: bool, github: bool,
+    preview: bool, bytes: u64, runtime_ms: i64, adjacent_ms: i64, usage: PiUsage,
+}
+
+// A Codex read can also match the shell rerun window. Keep the read match
+// and count only one duplicate for this completion.
+priv fn duplicate(mut t: Tracker, read: bool, github: bool, previous: u64, index: u64, time_ms: i64, bytes: u64, previous_preview: bool) {
+    if !t.measuring || previous == t.line || bytes == 0 { return }
+    let size = t.data.duplicates.len()
+    if size > 0 && t.data.duplicates[size - 1].index == t.data.calls { return }
+    let gap = interval_ms(time_ms, t.time_ms)
+    t.data.duplicates.push(Duplicate {
+        index: t.data.calls, previous_line: previous, line: t.line, read, github,
+        preview: t.preview || previous_preview, bytes, runtime_ms: t.runtime_ms, usage: t.usage,
+        adjacent_ms: if t.data.calls == index + 1 && gap <= 60000 { gap } else { -1i64 },
+    })
+}
+
+@derive(std.Json)
+priv struct Estimate {
+    repeats: u64 = 0, reads: u64 = 0, shell: u64 = 0, github: u64 = 0,
+    bytes: u64 = 0, estimated_tokens: u64 = 0, scenario_usd: f64 = 0.0,
+    timed: u64 = 0, runtime_ms: u64 = 0, adjacent: u64 = 0, adjacent_ms: u64 = 0,
+    pi_responses: u64 = 0, pi_tokens: u64 = 0, pi_cached: u64 = 0,
+    pi_priced: u64 = 0, pi_logged_usd: f64 = 0.0,
+}
+
+priv fn tally_duplicate(mut total: Estimate, d: Duplicate) {
+    total.repeats += 1
+    if d.read { total.reads += 1 } else { total.shell += 1 }
+    if d.github { total.github += 1 }
+    total.bytes += d.bytes
+    if d.runtime_ms >= 0 { total.timed += 1; total.runtime_ms += d.runtime_ms.to_u64() }
+    if d.adjacent_ms >= 0 { total.adjacent += 1; total.adjacent_ms += d.adjacent_ms.to_u64() }
+    if d.usage.tokens > 0 {
+        total.pi_responses += 1
+        total.pi_tokens += d.usage.tokens
+        total.pi_cached += d.usage.cached
+        if d.usage.usd >= 0.0 {
+            total.pi_priced += 1
+            total.pi_logged_usd += d.usage.usd
+        }
+    }
+}
+
+priv fn price(mut total: Estimate, opts: Options) {
+    let n = opts.bytes_per_token
+    total.estimated_tokens = total.bytes / n
+    if total.bytes % n != 0 { total.estimated_tokens += 1 }
+    total.scenario_usd = total.estimated_tokens.to_f64() * opts.usd_per_million / 1000000.0
+}
+
+@derive(std.Json)
+priv struct WasteSource {
+    coverage: Coverage, previews_excluded: u64 = 0, sessions_with_repeats: u64 = 0, repeat_failures_excluded: u64,
+    estimate: Estimate = Estimate {},
+}
+
+@derive(std.Json)
+priv struct WasteHit {
+    source: str, id: str, project: str, started: str,
+    previous_line: u64, line: u64, estimate: Estimate,
+}
+
+@derive(std.Json)
+priv struct WasteReport {
+    source: str, sort: str, previews_excluded: u64 = 0, partial: bool = false, bytes_per_token: u64, usd_per_million: f64,
+    scope: str = "Identical successful repeats. Output pricing is a scenario. Times overlap. Pi response usage is separate. Cash savings unknown.",
+    sessions: u64 = 0, calls: u64 = 0, sessions_with_repeats: u64 = 0,
+    repeat_failures_excluded: u64 = 0, totals: Estimate = Estimate {},
+    sources: Vec<WasteSource> = [], top: Vec<WasteHit> = [],
+}
+
+priv fn measure(mut report: WasteReport, h: History, opts: Options) {
+    let summary = total(h)
+    let group = WasteSource {
+        coverage: coverage(h, opts, summary), repeat_failures_excluded: summary.retries,
+    }
+    if h.skipped > 0 || summary.invalid > 0 { report.partial = true }
+    report.sessions += h.sessions.len()
+    report.calls += summary.calls
+    report.repeat_failures_excluded += summary.retries
+    for s in h.sessions {
+        if s.duplicates.is_empty() { continue }
+        let estimate = Estimate {}
+        let first = 0u64
+        for d in s.duplicates {
+            if d.preview {
+                group.previews_excluded += 1
+                report.previews_excluded += 1
+                if estimate.repeats == 0 { first += 1 }
+                continue
+            }
+            tally_duplicate(mut estimate, d)
+            tally_duplicate(mut group.estimate, d)
+            tally_duplicate(mut report.totals, d)
+        }
+        if estimate.repeats == 0 { continue }
+        group.sessions_with_repeats += 1
+        report.sessions_with_repeats += 1
+        price(mut estimate, opts)
+        report.top.push(WasteHit {
+            source: opts.source.clone(), id: s.id.clone(), project: s.project.clone(), started: s.started.clone(),
+            previous_line: s.duplicates[first].previous_line, line: s.duplicates[first].line, estimate,
+        })
+    }
+    price(mut group.estimate, opts)
+    report.sources.push(move group)
+}
+
+priv fn rank_waste(mut report: WasteReport, opts: Options) {
+    price(mut report.totals, opts)
+    report.top.sort_by { a, b =>
+        if opts.sort == "tokens" && a.estimate.bytes != b.estimate.bytes { b.estimate.bytes.cmp(a.estimate.bytes) }
+        else if opts.sort == "time" && a.estimate.runtime_ms != b.estimate.runtime_ms { b.estimate.runtime_ms.cmp(a.estimate.runtime_ms) }
+        else if a.estimate.repeats != b.estimate.repeats { b.estimate.repeats.cmp(a.estimate.repeats) }
+        else if a.estimate.bytes != b.estimate.bytes { b.estimate.bytes.cmp(a.estimate.bytes) }
+        else if a.source != b.source { a.source.cmp(b.source) }
+        else { a.id.cmp(b.id) }
+    }
+    if report.top.len() > opts.top { report.top = report.top.slice(0, opts.top) }
+}

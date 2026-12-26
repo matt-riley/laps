@@ -131,6 +131,9 @@ priv fn claude_result(mut p: Parser, block: std.json.DocNode) {
     let content = if !error && !call.background && (call.name == "bash" || call.name == "read") {
         claude_content(block, call.name == "bash")
     } else { "" }
+    if p.tracker.measuring {
+        p.tracker.text_bytes = if block.get("content") is .Some(body) { .Some(text_size(body)) } else { .None }
+    }
     if call.name == "bash" {
         let rerun = shell_command(mut p.tracker, "bash", call.key, error, content, call.check)
         if rerun.recovered_from > 0 {
@@ -184,7 +187,7 @@ priv fn claude_record(mut p: Parser, obj: std.json.DocNode) {
                 let key = claude_key(block, name, p.claude.cwd)
                 let request = field_text(m, "id")
                 let background = if block.get("input") is .Some(args) { flag_value(args, "run_in_background") } else { false }
-                let check = if p.tracker.advising && name == "bash" && block.get("input") is .Some(args) {
+                let check = if (p.tracker.advising || p.tracker.measuring) && name == "bash" && block.get("input") is .Some(args) {
                     github_check(field_text(args, "command"))
                 } else { Check.Other }
                 p.pending.insert(move id, Pending { name, key, request, background, check })

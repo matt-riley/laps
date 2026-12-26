@@ -223,7 +223,7 @@ priv fn agy_record(mut p: Parser, obj: std.json.DocNode) {
                 let cwd = field_text(args, "Cwd")
                 if !cwd.is_empty() { p.tracker.data.project = label(std.path.file_name(cwd) ?? "?") }
             }
-            let check = if p.tracker.advising && name == "run_command" && !truncated && call.get("args") is .Some(args) {
+            let check = if (p.tracker.advising || p.tracker.measuring) && name == "run_command" && !truncated && call.get("args") is .Some(args) {
                 github_check(field_text(args, "CommandLine"))
             } else { Check.Other }
             step.calls.push(Pending { name, key, request: "$index", check })
