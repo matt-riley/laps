@@ -85,7 +85,7 @@ priv fn oc_exit(state: std.json.DocNode) -> Option<i64> {
     .None
 }
 
-priv fn oc_shell(mut p: Parser, state: std.json.DocNode, message: str, key: str, error: bool, output: str) {
+priv fn oc_shell(mut p: Parser, state: std.json.DocNode, message: str, key: str, error: bool, output: str, check: Check) {
     p.tracker.data.opencode.commands += 1
     let code = oc_exit(state)
     if !error && code.is_none() {
@@ -101,7 +101,10 @@ priv fn oc_shell(mut p: Parser, state: std.json.DocNode, message: str, key: str,
     }
     let failed = error || (code ?? 0) != 0
     if failed { shell_failure(mut p.tracker, message) } else { reset_failures(mut p.tracker) }
-    let rerun = shell_command(mut p.tracker, "shell", key, failed, output)
+    if p.tracker.advising && failed {
+        shell_issue(mut p.tracker, check, code, if error { field_text(state, "error") } else { output })
+    }
+    let rerun = shell_command(mut p.tracker, "shell", key, failed, output, check)
     if rerun.recovered_from > 0 {
         p.tracker.data.opencode.recoveries += 1
         if p.tracker.detail {
@@ -144,7 +147,10 @@ priv fn oc_part(mut p: Parser, part: std.json.DocNode, message: str) {
     let output = if !error && (name == "read" || name == "shell") { oc_output(part, state) } else { "" }
     p.tracker.time_ms = oc_time(part, state)
     if name == "shell" {
-        oc_shell(mut p, state, message, key, error, output)
+        let check = if p.tracker.advising && state.get("input") is .Some(args) {
+            github_check(field_text(args, "command"))
+        } else { Check.Other }
+        oc_shell(mut p, state, message, key, error, output, check)
         return
     }
     if name == "cd" { oc_boundary(mut p, "cd") }

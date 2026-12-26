@@ -41,7 +41,7 @@ priv struct Rerun { repeat_ok: u64 = 0, compared: u64 = 0, unchanged: u64 = 0, r
 // Compare the nearest identical shell invocation in the last ten completed
 // tools. Retain both successful and failed attempts so a failure interrupts
 // a series of successes. Contents and command keys never leave the tracker.
-priv fn shell_command(mut t: Tracker, name: str, key: str, failed: bool, output: str) -> Rerun {
+priv fn shell_command(mut t: Tracker, name: str, key: str, failed: bool, output: str, check: Check = .Other) -> Rerun {
     let repeat = Rerun {}
     t.data.results += 1
     let content = if name == "read" { output.clone() } else { "" }
@@ -64,6 +64,10 @@ priv fn shell_command(mut t: Tracker, name: str, key: str, failed: bool, output:
         if !prev.output.is_empty() && !output.is_empty() {
             repeat.compared += 1
             if prev.output == output {
+                if t.advising && name != "read" && t.line != prev.line {
+                    let rule = if check is .Other { "unchanged_shell" } else { "github_checks" }
+                    signal(mut t, rule, prev.line)
+                }
                 repeat.unchanged += 1
                 action = "same output"
                 // Preserve one example even for interleaved polling, but

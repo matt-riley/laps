@@ -100,6 +100,7 @@ priv fn agy_result(mut p: Parser, step: AgyStep, call: Pending) {
     }
     p.tracker.time_ms = step.time_ms
     let error = step.status == "ERROR"
+    if error && p.tracker.advising && call.name == "mcp" { mcp_issue(mut p.tracker, step.content) }
     if call.name == "run_command" {
         agy_shell(mut p, call, step.content, step.code, error, step.truncated)
         return
@@ -222,7 +223,10 @@ priv fn agy_record(mut p: Parser, obj: std.json.DocNode) {
                 let cwd = field_text(args, "Cwd")
                 if !cwd.is_empty() { p.tracker.data.project = label(std.path.file_name(cwd) ?? "?") }
             }
-            step.calls.push(Pending { name, key, request: "$index" })
+            let check = if p.tracker.advising && name == "run_command" && !truncated && call.get("args") is .Some(args) {
+                github_check(field_text(args, "CommandLine"))
+            } else { Check.Other }
+            step.calls.push(Pending { name, key, request: "$index", check })
         }
     } else if kind != "PLANNER_RESPONSE" && field_text(obj, "source") == "MODEL" {
         step.result = true

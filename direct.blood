@@ -47,8 +47,12 @@ priv fn direct_record(mut p: Parser, obj: std.json.DocNode, event: std.json.DocN
     if typ != "function_call_output" && typ != "custom_tool_call_output" { return }
     if typ == "function_call_output" && p.pending.remove(id) is .Some(call) {
         if direct_exit(field_text(event, "output")) is .Some(code) {
-            p.state.direct.detail = p.tracker.detail
             p.state.direct.line = p.tracker.line
+            p.state.direct.detail = p.tracker.detail
+            p.state.direct.advising = p.tracker.advising
+            if code != 0 && p.tracker.advising {
+                shell_issue(mut p.state.direct, .Other, .Some(code), field_text(event, "output"))
+            }
             p.state.direct.time_ms = stamp_ms(obj)
             codex_command(mut p.state.direct, "shell", call.key, code != 0, "")
             return

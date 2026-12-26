@@ -32,6 +32,8 @@ priv struct Event {
 
 @derive(std.Json)
 priv struct Session {
+    @std.Json(omit_empty)
+    signals: Vec<Signal> = [],
     copilot: CopilotStats = CopilotStats {},
     opencode: OpenCodeStats = OpenCodeStats {},
     antigravity: AgyStats = AgyStats {},
@@ -57,6 +59,7 @@ priv struct Failure { index: u64, line: u64 }
 priv struct Seen { line: u64, content: str }
 
 priv struct Tracker {
+    advising: bool = false,
     failures: FailureRun = FailureRun {}, start_ms: i64 = -1, requests: Set<str> = Set.new(),
     data: Session = Session {},
     detail: bool = false, line: u64 = 0, time_ms: i64 = -1,
@@ -164,6 +167,7 @@ priv fn observe(mut t: Tracker, name: str, key: str, error: bool, nested: bool, 
                     t.data.first_failure = prev.line
                     t.data.first_retry = t.line
                 }
+                if t.advising && prev.line != t.line { signal(mut t, "repeat_failure", prev.line) }
                 t.data.retries += 1
                 prior = prev.line
                 action = "failed again"

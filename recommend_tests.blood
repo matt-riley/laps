@@ -1,0 +1,140 @@
+namespace laps
+
+test "recommend uses source filters and accepts all only for default roots" {
+    let opts = options(["recommend","--source","all","--with-archive","--since","3d","--project","test","--top-level","--top","2","--repeat-limit","4","--json"], 0)?
+    assert opts.top == 2 && opts.repeat_limit == 4 && opts.archive && opts.top_level && opts.json
+    assert opts.cutoff < 0 && opts.project == "test"
+    assert (try options(["recommend","--source","all","--root","/logs"], 0)).is_err()
+    assert (try options(["analyse","--source","all"], 0)).is_err()
+    assert (try options(["recommend","--repeat-limit","1"], 0)).is_err()
+    assert (try options(["recommend","--read-limit","1"], 0)).is_err()
+}
+
+test "recommend excludes isolated pairs, changed reads, missing content and single batches" {
+    let s = Session {
+        calls: 100,
+        runs: [Run { count: 100, repeats: 5 }],
+        sequences: [
+            Sequence { count: 2, batches: 2, identical: 1 },
+            Sequence { count: 5, batches: 1, identical: 4 },
+            Sequence { count: 4, batches: 4, identical: 2 },
+            Sequence { count: 10, batches: 10 },
+        ],
+    }
+    let report = Advice { source: "pi" }
+    session_advice(mut report, "pi", s, 3)
+    assert report.recommendations.is_empty()
+    s.sequences.push(Sequence { count: 3, batches: 3, identical: 2, first: 5, last: 9 })
+    s.sequences.push(Sequence { count: 6, batches: 6, identical: 5, first: 12, last: 22 })
+    session_advice(mut report, "pi", s, 3)
+    assert report.recommendations[0].count == 9 && report.recommendations[0].sessions == 1
+    assert report.recommendations[0].sources[0].example.first == 12
+    let strict = Advice { source: "pi" }
+    session_advice(mut strict, "pi", s, 7)
+    assert strict.recommendations.is_empty()
+}
+
+test "recommend distinguishes literal checks and pending checks from arbitrary shell text" {
+    assert github_check("gh pr checks 7") is .Pull
+    assert github_check("gh pr checks 7 --watch") is .Other
+    assert github_check("gh api repos/org/project/actions/runs --jq '.runs | length'") is .Run
+    assert github_check("gh api repos/org/project/actions/runs -X POST") is .Other
+    assert github_check("echo gh pr checks") is .Other
+    assert github_check("gh pr checks 7 | grep test") is .Other
+    assert github_check("gh run view 1 && other") is .Other
+    let doc = std.json.Doc.parse(r#"{"command":["/bin/zsh","-lc","gh pr checks 42"]}"#)?
+    let check = codex_check(doc.root())
+    assert check is .Pull
+    let t = Tracker { advising: true }
+    shell_issue(mut t, .Run, .Some(8), "")
+    shell_issue(mut t, check, .Some(1), "")
+    assert t.data.signals.is_empty()
+    for i in 1..5u64 {
+        t.line = i
+        shell_issue(mut t, check, .Some(8), "")
+        codex_command(mut t, "shell", "private", true, "", check)
+    }
+    let report = Advice { source: "codex" }
+    session_advice(mut report, "codex", t.data, 3)
+    assert t.data.retries == 3 && report.recommendations.len() == 1
+    assert report.recommendations[0].rule == "pending_checks" && report.recommendations[0].count == 4
+}
+
+test "recommend requires comparable reruns and respects boundaries and the ten-call window" {
+    let t = Tracker { advising: true }
+    for i in 1..5u64 {
+        t.line = i
+        codex_command(mut t, "shell", "hidden", false, "secret", .Run)
+    }
+    boundary(mut t, "turn")
+    for i in 5..9u64 {
+        t.line = i
+        codex_command(mut t, "shell", "hidden", false, "", .Run)
+    }
+    for i in 9..14u64 {
+        t.line = i
+        codex_command(mut t, "shell", "hidden", false, "secret")
+    }
+    for i in 0..10u64 { observe(mut t, "ls", "", false, false) }
+    t.line = 30
+    codex_command(mut t, "shell", "hidden", false, "secret")
+    let report = Advice { source: "codex" }
+    session_advice(mut report, "codex", t.data, 3)
+    assert report.recommendations.len() == 1
+    assert report.recommendations[0].rule == "github_checks" && report.recommendations[0].count == 3
+    assert report.recommendations[0].sources[0].example.first == 1
+    assert !print_advice(report, true).contains("hidden") && !print_advice(report, false).contains("secret")
+}
+
+test "recommend aggregates diagnostics across sources, deduplicates advice and ranks before limiting" {
+    let a = Tracker { advising: true, data: Session { id: "agent" } }
+    let b = Tracker { advising: true, data: Session { id: "another" } }
+    shell_issue(mut a, .Other, .Some(127), "secret: command not found")
+    for i in 1..3u64 {
+        b.line = i
+        shell_issue(mut b, .Other, .None, "zsh:1: command not found: private")
+    }
+    b.data.bash_streak = FailureRun { count: 8, requests: 1, first: 6, last: 18 }
+    let report = Advice { source: "all" }
+    session_advice(mut report, "codex", a.data, 3)
+    session_advice(mut report, "claude", b.data, 3)
+    rank_advice(mut report, 1)
+    assert report.matched == 2 && report.recommendations.len() == 1
+    let row = report.recommendations[0]
+    assert row.rule == "missing_command" && row.sessions == 2 && row.count == 3
+    assert row.sources.len() == 2 && row.sources[0].source == "claude"
+    assert !print_advice(report, true).contains("private") && !print_advice(report, false).contains("secret")
+}
+
+test "recommend separates empty, partial and below-threshold scans and leaves analyse JSON unchanged" {
+    let h = History { files: 1, skipped: 1 }
+    let report = Advice { source: "pi" }
+    advise(mut report, h, Options {})
+    assert report.partial && print_advice(report, false).contains("No completed calls")
+    let t = Tracker { line: 4 }
+    for i in 1..7u64 {
+        t.line = i
+        observe(mut t, "bash", "private", true, false)
+        mcp_issue(mut t, "Missing workspace_id for private")
+    }
+    assert t.data.signals.is_empty() && !std.json.encode(t.data).contains("signals")
+    h.sessions.push(move t.data)
+    let other = Advice { source: "pi" }
+    advise(mut other, h, Options {})
+    assert print_advice(other, false).contains("No patterns")
+    assert print_advice(other, true).contains("partial")
+}
+
+test "recommend identifies repeat failures but only across distinct result lines" {
+    let t = Tracker { line: 3, advising: true }
+    for i in 0..10u64 { observe(mut t, "bash", "secret", true, true) }
+    assert t.data.signals.is_empty()
+    for i in 4..7u64 {
+        t.line = i
+        observe(mut t, "bash", "secret", true, true)
+    }
+    let report = Advice { source: "pi" }
+    session_advice(mut report, "pi", t.data, 3)
+    assert report.recommendations[0].rule == "repeat_failure"
+    assert report.recommendations[0].count == 3
+}

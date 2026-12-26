@@ -1,0 +1,231 @@
+namespace laps
+
+@derive(std.Json)
+priv struct Coverage {
+    source: str, files: u64, sessions: u64, with_calls: u64, calls: u64,
+    skipped: u64, invalid: u64, filtered: u64, duplicates: u64,
+}
+
+@derive(std.Json)
+priv struct Example {
+    id: str, project: str, started: str, first: u64, last: u64, count: u64,
+}
+
+@derive(std.Json)
+priv struct SourceEvidence {
+    source: str, sessions: u64, count: u64, example: Example,
+}
+
+@derive(std.Json)
+priv struct Recommendation {
+    rule: str, level: str, action: str, unit: str,
+    count: u64, sessions: u64, sources: Vec<SourceEvidence>,
+}
+
+@derive(std.Json)
+priv struct Advice {
+    source: str, repeat_limit: u64 = 3, coverage: Vec<Coverage> = [], partial: bool = false,
+    matched: u64 = 0, recommendations: Vec<Recommendation> = [],
+}
+
+priv fn action_for(rule: str) -> str {
+    match rule {
+        "github_checks" => "Use gh run watch or gh pr checks --watch for CI. Increase the interval if you need to poll.",
+        "pending_checks" => "Treat exit 8 from gh pr checks as pending. Wait with gh pr checks --watch before retrying.",
+        "workspace_id" => "Resolve the workspace once and pass workspace_id to dependent MCP calls.",
+        "missing_command" => "Run command -v TOOL in the agent shell before batching work. Check PATH and project dependencies.",
+        "identical_reads" => "Reuse the last result if the file is unchanged. Consider a reminder after consecutive identical reads.",
+        "unchanged_shell" => "Check whether these reruns are polling. If so, wait for a change or back off between checks.",
+        "batch_errors" => "Test one representative command and its prerequisites before launching the rest of a batch.",
+        _ => "Check the first exit status before retrying. If the failure was unexpected, change one input or prerequisite.",
+    }
+}
+
+priv fn unit_for(rule: str) -> str {
+    match rule {
+        "github_checks" => "unchanged GitHub status reruns",
+        "pending_checks" => "PR checks with exit 8",
+        "workspace_id" => "MCP errors reporting a missing workspace_id",
+        "missing_command" => "shell failures reporting a missing command",
+        "identical_reads" => "reads in consecutive identical sequences",
+        "unchanged_shell" => "shell reruns with unchanged output outside recognised CI checks",
+        "batch_errors" => "shell errors in bursts from one or two messages",
+        _ => "repeat shell failures within ten calls",
+    }
+}
+
+priv fn review_rule(rule: str) -> bool {
+    rule == "batch_errors" || rule == "repeat_failure" || rule == "unchanged_shell"
+}
+
+// Aggregate each rule at most once per session. Use the strongest session
+// as the example, with stable ID tie-breaking regardless of traversal order.
+priv fn add_advice(mut report: Advice, source: str, s: Session, evidence: Signal, count: u64) {
+    let rule = evidence.rule
+    let example = Example {
+        id: s.id.clone(), project: s.project.clone(), started: s.started.clone(),
+        first: evidence.first, last: evidence.last, count: evidence.count,
+    }
+    for row in mut report.recommendations {
+        if row.rule != rule { continue }
+        row.sessions += 1
+        row.count += count
+        for group in mut row.sources {
+            if group.source != source { continue }
+            group.sessions += 1
+            group.count += count
+            if example.count > group.example.count || (example.count == group.example.count && example.id < group.example.id) {
+                group.example = move example
+            }
+            return
+        }
+        row.sources.push(SourceEvidence { source: source.clone(), count, sessions: 1, example })
+        return
+    }
+    report.recommendations.push(Recommendation {
+        rule: rule.clone(), action: action_for(rule), unit: unit_for(rule),
+        level: if review_rule(rule) { "review" } else { "direct" },
+        count, sessions: 1, sources: [SourceEvidence { source: source.clone(), count, sessions: 1, example }],
+    })
+}
+
+priv fn session_advice(mut report: Advice, source: str, s: Session, limit: u64) {
+    let longest = Sequence {}
+    let reads = 0u64
+    for seq in s.sequences {
+        if seq.batches < 2 || seq.count < limit || seq.identical != seq.count - 1 { continue }
+        reads += seq.count
+        if seq.count > longest.count { longest = seq }
+    }
+    if reads > 0 {
+        add_advice(mut report, source, s, Signal {
+            rule: "identical_reads", count: longest.count, first: longest.first, last: longest.last,
+        }, reads)
+    }
+
+    let diagnosed = false
+    for item in s.signals {
+        if item.rule == "repeat_failure" { continue }
+        if item.rule == "unchanged_shell" && item.count < 5 { continue }
+        if (item.rule == "github_checks" || item.rule == "pending_checks") && item.count < 3 { continue }
+        if (item.rule == "pending_checks" || item.rule == "missing_command") && item.count >= 3 { diagnosed = true }
+        add_advice(mut report, source, s, item, item.count)
+    }
+    // A specific diagnosis or a batch launched together is more informative
+    // than another generic suggestion to stop retrying the same commands.
+    if diagnosed { return }
+    let burst = s.bash_streak
+    if burst.count >= 4 && burst.requests > 0 && burst.requests <= 2 {
+        add_advice(mut report, source, s, Signal {
+            rule: "batch_errors", count: burst.count, first: burst.first, last: burst.last,
+        }, burst.count)
+        return
+    }
+    for item in s.signals {
+        if item.rule == "repeat_failure" && item.count >= 3 {
+            add_advice(mut report, source, s, item, item.count)
+        }
+    }
+}
+
+priv fn advise(mut report: Advice, h: History, opts: Options) {
+    report.repeat_limit = opts.repeat_limit
+    let totals = total(h)
+    report.coverage.push(Coverage {
+        source: opts.source.clone(), files: h.files, sessions: totals.sessions, calls: totals.calls,
+        with_calls: totals.with_calls, skipped: h.skipped, invalid: totals.invalid,
+        filtered: h.filtered, duplicates: h.duplicates,
+    })
+    if h.skipped > 0 || totals.invalid > 0 { report.partial = true }
+    for s in h.sessions { session_advice(mut report, opts.source, s, opts.repeat_limit) }
+}
+
+priv fn rank_advice(mut report: Advice, top: u64) {
+    let rows = std.mem.take(mut report.recommendations)
+    for row in move rows {
+        // Explicit diagnostics can recur across short, independent sessions.
+        if row.rule != "identical_reads" && row.count < 3 { continue }
+        row.sources.sort_by { a, b =>
+            if a.count != b.count { b.count.cmp(a.count) } else { a.source.cmp(b.source) }
+        }
+        report.recommendations.push(move row)
+    }
+    report.recommendations.sort_by { a, b =>
+        if a.level != b.level { a.level.cmp(b.level) }
+        else if a.count != b.count { b.count.cmp(a.count) }
+        else { a.rule.cmp(b.rule) }
+    }
+    report.matched = report.recommendations.len()
+    if report.matched > top { report.recommendations = report.recommendations.slice(0, top) }
+}
+
+priv fn print_advice(report: Advice, json: bool) -> str {
+    if json { return "${std.json.encode(report)}\n" }
+    let out = "laps  /  recommendations\n"
+    if report.partial { out.push("Partial scan. Check skipped files and invalid records below.\n") }
+    let calls = 0u64
+    for c in report.coverage {
+        calls += c.calls
+        out.push("  ${source_name(c.source)}  ·  ")
+        if c.sessions > 0 { out.push("${c.with_calls}/${c.sessions} sessions with calls  ·  ${c.calls} calls") }
+        else if c.files == 0 && c.skipped == 0 { out.push("no logs found") }
+        else { out.push("no matching sessions") }
+        if c.skipped > 0 || c.invalid > 0 { out.push("  ·  ${c.skipped} skipped  ·  ${c.invalid} invalid") }
+        if c.filtered > 0 { out.push("  ·  ${c.filtered} filtered") }
+        out.push("\n")
+    }
+    if calls == 0 { out.push("\nNo completed calls to assess.\n"); return move out }
+    if report.matched == 0 { out.push("\nNo patterns reached the recommendation thresholds.\n"); return move out }
+    let i = 0u64
+    for row in report.recommendations {
+        i += 1
+        let label = if row.level == "direct" { "Action" } else { "Review" }
+        out.push("\n$i. $label  ·  ${row.action}\n")
+        out.push("   ${row.count} ${row.unit} across ${plural(row.sessions, "session")}.\n")
+        for group in row.sources {
+            let ex = group.example
+            let unit = if group.source == "opencode" { "row" } else { "line" }
+            let date = if ex.started.len() >= 10 { ex.started[0..10].clone() } else { "unknown date" }
+            out.push("   ${source_name(group.source)}  ·  ${group.count} in ${plural(group.sessions, "session")}  ·  example from $date  ·  ${ex.project}\n")
+            out.push("     ${ex.id}  ·  ")
+            if ex.last == ex.first { out.push("$unit ${ex.first}") }
+            else { out.push("${unit}s ${ex.first}–${ex.last}") }
+            if row.rule == "identical_reads" { out.push("  ·  ${ex.count} in a row") }
+            else if ex.count > 1 { out.push("  ·  ${ex.count} matches") }
+            out.push("\n")
+        }
+    }
+    if i < report.matched { out.push("\nShowing $i of ${report.matched}. Increase --top to see more.\n") }
+    out.push("\nUse laps explain ID --source NAME with the original source and archive flags.\n")
+    move out
+}
+
+// Process each source independently. An absent default installation is
+// normal in an all-source scan. Existing unreadable inputs still count.
+priv fn all_advice(opts: Options) -> Advice needs { std.sys.Env, std.sys.Fs, LocalSqlite } {
+    let advice = Advice { source: "all" }
+    for name in ["pi", "codex", "claude", "antigravity", "opencode", "copilot"] {
+        let local = opts.clone()
+        local.source = name.clone()
+        local.archive = opts.archive && (name == "pi" || name == "codex" || name == "opencode")
+        if (try default_roots(mut local, true)).is_err() {
+            advise(mut advice, History { skipped: 1 }, local)
+            continue
+        }
+        let paths = std.mem.take(mut local.roots)
+        for path in move paths {
+            if std.sys.Fs.exists(path) ?? true { local.roots.push(move path) }
+        }
+        let h = if name == "opencode" { scan_opencode(local) } else { scan(local) }
+        advise(mut advice, h, local)
+    }
+    move advice
+}
+
+priv fn show_advice(move advice: Advice, opts: Options) -> u8
+    needs { std.sys.Stdio } fails { std.sys.IoError } {
+    rank_advice(mut advice, opts.top)
+    std.sys.Stdio.write_out(print_advice(advice, opts.json))?
+    if advice.partial { return 1 }
+    0
+}

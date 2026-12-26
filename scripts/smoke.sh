@@ -108,3 +108,33 @@ JSONL
 "$exe" analyse --source copilot --json | jq -e '.source == "copilot" and .totals.calls == 3 and .totals.copilot.nonzero == 1 and .totals.subagents == 1'
 "$exe" simulate --source copilot --top-level --read-limit 2 --json | jq -e '.totals.calls == 2 and .thresholds[0].with_rereads == 1'
 "$exe" explain copilot-demo --source github-copilot --json | jq -e '.detail.events[1].previous_line == 3 and (tostring | test("private|hidden|secret") | not)'
+
+# Existing fixtures include cross-result reads, a single-batch Claude pair
+# and an empty Pi installation in the temporary HOME.
+HOME="$fixture" "$exe" recommend --source all --with-archive --repeat-limit 2 --json | jq -e '
+  .source == "all" and (.coverage | length) == 6 and .partial == false and
+  .matched == 1 and .recommendations[0].rule == "identical_reads" and
+  .recommendations[0].sessions == 4 and .recommendations[0].count == 8 and
+  (tostring | test("private|secret|hidden") | not)'
+"$exe" recommend --source opencode --top-level --repeat-limit 2 --json | jq -e '
+  .recommendations[0].sources[0].example.first == 1 and .recommendations[0].sources[0].example.last == 2'
+"$exe" recommend --source codex --with-archive --json | jq -e '.matched == 0 and .coverage[0].calls == 2'
+
+mkdir -p "$COPILOT_HOME/session-state/missing"
+cat > "$COPILOT_HOME/session-state/missing/events.jsonl" <<'JSONL'
+{"type":"session.start","data":{"sessionId":"missing","context":{"cwd":"/private/demo"}}}
+{"type":"tool.execution_start","data":{"toolCallId":"a","toolName":"secret","mcpServerName":"hidden"}}
+{"type":"tool.execution_complete","data":{"toolCallId":"a","success":false,"error":{"message":"Missing workspace_id. private"}}}
+{"type":"tool.execution_start","data":{"toolCallId":"b","toolName":"secret","mcpServerName":"hidden"}}
+{"type":"tool.execution_complete","data":{"toolCallId":"b","success":false,"error":{"message":"Missing workspace_id. private"}}}
+{"type":"tool.execution_start","data":{"toolCallId":"c","toolName":"secret","mcpServerName":"hidden"}}
+{"type":"tool.execution_complete","data":{"toolCallId":"c","success":false,"error":{"message":"Missing workspace_id. private"}}}
+JSONL
+"$exe" recommend --source copilot --project demo --json | jq -e '
+  .recommendations[0].rule == "workspace_id" and .recommendations[0].count == 3 and
+  (tostring | test("private|secret|hidden") | not)'
+echo 'bad record' >> "$COPILOT_HOME/session-state/missing/events.jsonl"
+status=0
+"$exe" recommend --source copilot --json > "$fixture/partial.json" || status=$?
+test "$status" = 1
+jq -e '.partial and .coverage[0].invalid == 1 and .matched == 1' "$fixture/partial.json"

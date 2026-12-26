@@ -90,7 +90,8 @@ priv fn agy_shell(mut p: Parser, call: Pending, text: str, code: Option<i64>, er
     if failed { shell_failure(mut p.tracker, call.request) } else { reset_failures(mut p.tracker) }
     let key = if body.rewritten { "" } else { call.key.clone() }
     if body.rewritten { p.tracker.data.antigravity.rewritten += 1 }
-    let rerun = shell_command(mut p.tracker, "run_command", key, failed, body.output)
+    if p.tracker.advising && failed && !body.rewritten { shell_issue(mut p.tracker, call.check, exit, text) }
+    let rerun = shell_command(mut p.tracker, "run_command", key, failed, body.output, call.check)
     if rerun.recovered_from > 0 {
         p.tracker.data.antigravity.recoveries += 1
         if p.tracker.detail {

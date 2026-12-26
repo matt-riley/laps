@@ -83,6 +83,9 @@ priv fn result(mut p: Parser, m: std.json.DocNode) {
     if name == "read" && !error && m.get("content") is .Some(value) && !value.is_null() {
         content = value.encode()
     }
+    if p.tracker.advising && error && name == "bash" && m.get("content") is .Some(body) {
+        shell_issue(mut p.tracker, .Other, .None, body.encode())
+    }
     observe(mut p.tracker, name, key, error, false, content)
 }
 

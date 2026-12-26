@@ -43,8 +43,8 @@ priv fn command_key(item: std.json.DocNode) -> str {
     "${cwd.len()}/$cwd/${args.encode()}"
 }
 
-priv fn codex_command(mut t: Tracker, name: str, key: str, failed: bool, output: str) {
-    let repeat = shell_command(mut t, name, key, failed, output)
+priv fn codex_command(mut t: Tracker, name: str, key: str, failed: bool, output: str, check: Check = .Other) {
+    let repeat = shell_command(mut t, name, key, failed, output, check)
     t.data.codex.commands += 1
     if name != "shell" { t.data.codex.classified += 1 }
     t.data.codex.repeat_ok += repeat.repeat_ok
@@ -65,7 +65,9 @@ priv fn codex_tool(mut t: Tracker, item: std.json.DocNode, kind: str) {
         if status.is_empty() && exit.is_none() { invalid(mut t); return }
         let error = failed || (exit ?? 0i64) != 0
         let output = if error { "" } else { field_text(item, "aggregated_output") }
-        codex_command(mut t, command_kind(item), command_key(item), error, output)
+        let check = if t.advising { codex_check(item) } else { Check.Other }
+        if t.advising && error { shell_issue(mut t, check, exit, field_text(item, "aggregated_output")) }
+        codex_command(mut t, command_kind(item), command_key(item), error, output, check)
         return
     }
     let name = match kind {

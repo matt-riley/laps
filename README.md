@@ -2,8 +2,8 @@
 
 Explore tool use in Pi, Codex, Claude Code, Antigravity, OpenCode and
 GitHub Copilot CLI on your machine. Find repeated file reads,
-shell retries and unchanged command results, then replay read-only
-thresholds against the same history.
+shell retries and unchanged command results. Get recommendations for
+recurring problems and replay read-only thresholds against the same history.
 Written in Blood with a small C binding to the system SQLite library.
 
 ## Install
@@ -22,6 +22,7 @@ package is `libsqlite3-0`.
 
 ```sh
 laps analyse
+laps recommend --source all --since 30d
 laps analyse --since 30d --top 10
 laps simulate --read-limit 10,20,30,40 --repeat-limit 3
 laps analyse --project my-repo --json
@@ -49,6 +50,56 @@ with `+`, groups consecutive identical tool names from one result where
 possible, and gives the earlier JSONL line or OpenCode row for repeats. In JSON mode
 `detail.events` has one event per completed call with its 1-based source
 line or row and the enclosing result's Unix time in milliseconds, or -1 if unknown.
+
+### Recommendations
+
+```sh
+laps recommend
+laps recommend --source all --with-archive --top 10
+laps recommend --source codex --project my-repo --since 30d
+laps recommend --source pi --repeat-limit 4 --json
+```
+
+`recommend` runs deterministic rules locally. It never calls a model, runs
+a command from a log or changes your configuration. Each suggestion includes
+a count, the affected sessions and an example per source. Use `laps explain ID`
+with the example's individual `--source` and the same archive and root settings.
+The example spans the first and last relevant results in the selected session.
+Intervening lines can include unrelated work.
+
+Pi remains the default. Only `recommend` accepts `--source all`. It scans
+the installed sources in turn, combines matching rules and reports coverage
+for all six. Missing installations are normal. `--with-archive` adds available
+Pi and Codex archives and archived OpenCode sessions. `--top-level` keeps
+Pi and excludes identified subagents elsewhere. For `--root`, select one
+source so Laps knows which format to read.
+
+| Rule | Evidence needed |
+| --- | --- |
+| `github_checks` | At least three successful GitHub status reruns with identical captured output in a session. |
+| `pending_checks` | At least three recognised `gh pr checks` results with exit 8 in a session. |
+| `workspace_id` | At least three MCP errors reporting a missing workspace ID across the selected history. |
+| `missing_command` | At least three failed shell calls containing a command-not-found diagnostic across the selected history. Different commands can contribute. |
+| `identical_reads` | At least three consecutive matching reads across multiple results, with identical captured content throughout. Set `--repeat-limit` to change the minimum. Counts include the first read of each sequence. The example is the longest sequence. |
+| `unchanged_shell` | At least five other unchanged shell reruns in a session, excluding file reads. |
+| `batch_errors` | A session's longest shell error streak has at least four errors with one or two recorded assistant message IDs. |
+| `repeat_failure` | At least three repeat shell failures in a session, each across distinct result lines or rows. |
+
+The first five rules are direct matches. The last three are prompts for
+review. Within each group, larger counts sort first, with rule names breaking
+ties. The counts use different units and do not estimate time, money or
+avoidable work. `--top` limits the combined list to five by default.
+`--json` includes the full number of matched rules before limiting, per-source
+coverage, a `partial` flag and the ranked `recommendations` array.
+
+Shell repeats use the source's ten-call window. Where command metadata
+is available, Laps recognises literal GitHub CLI check, run and selected
+Actions API queries. It does not interpret scripts. Error rules depend on
+recorded diagnostics, which can be missing, shortened or quoted by tools.
+Three missing-command errors or pending checks in one session suppress its
+generic failure advice. A qualifying batch also takes precedence over
+generic retries. Long read streaks alone generate no advice. Use `simulate`
+to see how a proposed threshold would have behaved.
 
 ### Sources and privacy
 
@@ -121,7 +172,9 @@ outside this scanner.
 - Exit 0 means success. Exit 1 signals a partial scan with skipped inputs
   or invalid records, or a write error. Exit 2 means invalid arguments,
   missing or ambiguous selection, or no matching sessions. Coverage counters
-  disclose gaps in the recorded telemetry even on success.
+  disclose gaps in the recorded telemetry even on success. A combined
+  recommendation scan reports empty sources and succeeds when no history
+  is available.
 
 ## How GitHub Copilot CLI is counted
 

@@ -21,7 +21,7 @@ priv fn label(value: str) -> str {
     out
 }
 
-priv struct Pending { name: str, key: str, request: str = "", background: bool = false }
+priv struct Pending { check: Check = .Other, name: str, key: str, request: str = "", background: bool = false }
 priv struct Parser {
     oc_seen: Set<str> = Set.new(),
     copilot: CopilotState = CopilotState {},

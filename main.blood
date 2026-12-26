@@ -6,10 +6,12 @@ priv const HELP: str = """
 laps   •   local Pi, Codex, Claude Code, Antigravity, OpenCode and GitHub Copilot CLI profiler
 
   laps analyse [--top N]
+  laps recommend [--source all] [--top N] [--repeat-limit N]
   laps explain SESSION_PREFIX [--top N]
   laps simulate [--read-limit 20,30,40,50]
 
   --source NAME     pi (default), codex, claude, antigravity (agy), opencode or copilot.
+                    Use all with recommend to scan installed sources.
                     Copilot reads ~/.copilot/session-state and respects COPILOT_HOME.
                     OpenCode reads ~/.local/share/opencode/opencode.db
                     and respects XDG_DATA_HOME and OPENCODE_DB.
@@ -24,10 +26,10 @@ laps   •   local Pi, Codex, Claude Code, Antigravity, OpenCode and GitHub Copi
   --json            Machine-readable output. Explain includes all events.
   --top N           Rows per ranking (default 5).
   --read-limit LIST Test positive thresholds, one alert per read-only run.
-  --repeat-limit N  Replay N identical consecutive requests (default 3).
+  --repeat-limit N  Consecutive reads for simulate or recommend (default 3).
   -h, --help        Show help.
 
-No prompts, commands, file paths or result text are printed. Session IDs,
+No logged prompts, commands, paths or result text are printed. Session IDs,
 project labels, tool names and record numbers can still be sensitive.
 """
 
@@ -64,8 +66,8 @@ priv fn options(args: Vec<str>, now: i64) -> Options fails { Usage } {
         }
         o.prefix = args[1].clone()
         i += 1
-    } else if o.command != "analyse" && o.command != "simulate" {
-        fail Usage { message: "Expected analyse, explain or simulate" }
+    } else if o.command != "analyse" && o.command != "simulate" && o.command != "recommend" {
+        fail Usage { message: "Expected analyse, explain, simulate or recommend" }
     }
     while i < args.len() {
         let flag = args[i]
@@ -84,7 +86,7 @@ priv fn options(args: Vec<str>, now: i64) -> Options fails { Usage } {
                     "copilot" | "github-copilot" => o.source = "copilot",
                     "claude" | "claude-code" => o.source = "claude",
                     "antigravity" | "agy" => o.source = "antigravity",
-                    "pi" | "codex" | "opencode" => o.source = v.clone(),
+                    "pi" | "codex" | "opencode" | "all" => o.source = v.clone(),
                     _ => fail Usage { message: "Choose --source pi, codex, claude, antigravity, opencode or copilot" },
                 }
             }
@@ -93,7 +95,7 @@ priv fn options(args: Vec<str>, now: i64) -> Options fails { Usage } {
             "--since" => o.cutoff = since(v, now)?,
             "--top" => o.top = positive(v)?,
             "--repeat-limit" => {
-                if o.command != "simulate" { fail Usage { message: "Use --repeat-limit with simulate" } }
+                if o.command != "simulate" && o.command != "recommend" { fail Usage { message: "Use --repeat-limit with simulate or recommend" } }
                 o.repeat_limit = positive(v)?
                 if o.repeat_limit < 2 { fail Usage { message: "Repeat limit must be at least two" } }
             }
@@ -108,6 +110,9 @@ priv fn options(args: Vec<str>, now: i64) -> Options fails { Usage } {
             }
             _ => fail Usage { message: "Unknown option ${label(flag)}" },
         }
+    }
+    if o.source == "all" && (o.command != "recommend" || !o.roots.is_empty()) {
+        fail Usage { message: "Use --source all with recommend and default roots only" }
     }
     if o.top_level && o.source == "pi" { fail Usage { message: "Pi does not support --top-level" } }
     if o.archive && o.source == "antigravity" {
@@ -125,7 +130,7 @@ priv fn options(args: Vec<str>, now: i64) -> Options fails { Usage } {
 priv struct OpenCodeEnv { xdg: str = "", db: str = "" }
 
 priv fn resolve_roots(mut opts: Options, home: str, codex_home: str = "", claude_home: str = "",
-    env: OpenCodeEnv = OpenCodeEnv {}, copilot_home: str = "") needs { std.sys.Fs } fails { Usage } {
+    env: OpenCodeEnv = OpenCodeEnv {}, copilot_home: str = "", optional_archive: bool = false) needs { std.sys.Fs } fails { Usage } {
     if opts.source == "copilot" {
         if !opts.roots.is_empty() { return }
         if home.is_empty() && copilot_home.is_empty() {
@@ -185,11 +190,18 @@ priv fn resolve_roots(mut opts: Options, home: str, codex_home: str = "", claude
         let path = std.path.join(std.path.join(storage, dir.name), "pi-sessions")
         if std.sys.Fs.exists(path) ?? false { found.push(move path) }
     }
-    if found.is_empty() {
+    if found.is_empty() && !optional_archive {
         fail Usage { message: "No Proton Drive pi-sessions archive found. Use --root PATH" }
     }
     found.sort()
     for path in move found { opts.roots.push(move path) }
+}
+
+priv fn default_roots(mut opts: Options, multi: bool) needs { std.sys.Env, std.sys.Fs } fails { Usage } {
+    resolve_roots(mut opts, std.sys.Env.var("HOME") ?? "", std.sys.Env.var("CODEX_HOME") ?? "",
+        std.sys.Env.var("CLAUDE_CONFIG_DIR") ?? "", OpenCodeEnv {
+            xdg: std.sys.Env.var("XDG_DATA_HOME") ?? "", db: std.sys.Env.var("OPENCODE_DB") ?? "",
+        }, std.sys.Env.var("COPILOT_HOME") ?? "", multi)?
 }
 
 priv fn run_cli(args: Vec<str>) -> u8
@@ -201,10 +213,11 @@ priv fn run_cli(args: Vec<str>) -> u8
     }
     if args.contains("--version") { std.sys.Stdio.write_out("laps $VERSION\n")?; return 0 }
     let opts = options(args, std.sys.Clock.wall().ns)?
-    resolve_roots(mut opts, std.sys.Env.var("HOME") ?? "", std.sys.Env.var("CODEX_HOME") ?? "",
-        std.sys.Env.var("CLAUDE_CONFIG_DIR") ?? "", OpenCodeEnv {
-            xdg: std.sys.Env.var("XDG_DATA_HOME") ?? "", db: std.sys.Env.var("OPENCODE_DB") ?? "",
-        }, std.sys.Env.var("COPILOT_HOME") ?? "")?
+    if opts.source == "all" {
+        let advice = all_advice(opts)
+        return show_advice(move advice, opts)?
+    }
+    default_roots(mut opts, false)?
     let oc = opts.source == "opencode"
     let h = if oc { scan_opencode(opts) } else { scan(opts) }
     let source = source_name(opts.source)
@@ -216,6 +229,11 @@ priv fn run_cli(args: Vec<str>) -> u8
     }
     if opts.command == "explain" && h.sessions.len() > 1 {
         fail Usage { message: "Ambiguous prefix (${h.sessions.len()} sessions). Give more characters" }
+    }
+    if opts.command == "recommend" {
+        let advice = Advice { source: opts.source.clone() }
+        advise(mut advice, h, opts)
+        return show_advice(move advice, opts)?
     }
     std.sys.Stdio.write_out(render(h, opts))?
     if h.skipped > 0 { return 1 }

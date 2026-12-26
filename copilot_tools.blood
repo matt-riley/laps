@@ -106,7 +106,11 @@ priv fn copilot_shell(mut t: Tracker, call: CopilotCall, data: std.json.DocNode,
     if nonzero { t.data.copilot.nonzero += 1 }
     let error = failed || nonzero
     if error && !denied { shell_failure(mut t, call.message) } else { reset_failures(mut t) }
-    let rerun = shell_command(mut t, "shell", call.key, error, out.text)
+    if t.advising && error && !denied {
+        let message = if data.get("error") is .Some(err) { field_text(err, "message") } else { "" }
+        shell_issue(mut t, call.check, out.code, if message.is_empty() { out.text } else { message })
+    }
+    let rerun = shell_command(mut t, "shell", call.key, error, out.text, call.check)
     if denied { boundary(mut t, "denied") }
     if rerun.recovered_from > 0 {
         t.data.copilot.recoveries += 1
@@ -124,6 +128,9 @@ priv fn copilot_shell(mut t: Tracker, call: CopilotCall, data: std.json.DocNode,
 priv fn copilot_result(mut t: Tracker, call: CopilotCall, data: std.json.DocNode, success: bool) {
     let denied = if data.get("error") is .Some(err) { field_text(err, "code") == "denied" } else { false }
     if denied { t.data.copilot.denied += 1 }
+    if t.advising && !success && !denied && call.name == "mcp" && data.get("error") is .Some(err) {
+        mcp_issue(mut t, field_text(err, "message"))
+    }
     if call.name == "shell" {
         copilot_shell(mut t, call, data, !success || denied, denied)
         return

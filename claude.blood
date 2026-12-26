@@ -122,13 +122,17 @@ priv fn claude_result(mut p: Parser, block: std.json.DocNode) {
         return
     }
     let error = flag_value(block, "is_error")
+    if p.tracker.advising && error {
+        if call.name == "bash" { shell_issue(mut p.tracker, call.check, .None, claude_content(block, false)) }
+        if call.name == "mcp" { mcp_issue(mut p.tracker, claude_content(block, false)) }
+    }
     if error && call.name == "bash" { shell_failure(mut p.tracker, call.request) }
     else { reset_failures(mut p.tracker) }
     let content = if !error && !call.background && (call.name == "bash" || call.name == "read") {
         claude_content(block, call.name == "bash")
     } else { "" }
     if call.name == "bash" {
-        let rerun = shell_command(mut p.tracker, "bash", call.key, error, content)
+        let rerun = shell_command(mut p.tracker, "bash", call.key, error, content, call.check)
         if rerun.recovered_from > 0 {
             p.tracker.data.claude.recoveries += 1
             if p.tracker.detail {
@@ -180,7 +184,10 @@ priv fn claude_record(mut p: Parser, obj: std.json.DocNode) {
                 let key = claude_key(block, name, p.claude.cwd)
                 let request = field_text(m, "id")
                 let background = if block.get("input") is .Some(args) { flag_value(args, "run_in_background") } else { false }
-                p.pending.insert(move id, Pending { name, key, request, background })
+                let check = if p.tracker.advising && name == "bash" && block.get("input") is .Some(args) {
+                    github_check(field_text(args, "command"))
+                } else { Check.Other }
+                p.pending.insert(move id, Pending { name, key, request, background, check })
                 p.tracker.data.has_requests = true
             } else if kind == "user" && typ == "tool_result" {
                 result = true

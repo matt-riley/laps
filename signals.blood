@@ -1,0 +1,87 @@
+namespace laps
+
+// Only recommend collects these counters. Keep a bounded set of fixed
+// categories and source coordinates. Never move transcript text into a rule.
+@derive(std.Json)
+priv struct Signal {
+    rule: str, count: u64, first: u64, last: u64,
+}
+
+priv fn signal(mut t: Tracker, rule: str, previous: u64 = 0) {
+    if !t.advising { return }
+    for item in mut t.data.signals {
+        if item.rule == rule {
+            item.count += 1
+            item.last = t.line
+            return
+        }
+    }
+    let first = if previous == 0 { t.line } else { previous }
+    t.data.signals.push(Signal { rule: rule.clone(), count: 1, first, last: t.line })
+}
+
+// Recognise a few literal status commands. Do not evaluate shell syntax,
+// follow aliases, or treat a phrase in the middle of a script as a command.
+@derive(Copy)
+priv enum Check { Other, Pull, Run }
+
+priv fn github_check(cmd: str) -> Check {
+    if cmd.contains("\n") || cmd.contains("&&") || cmd.contains(";") || cmd.contains("||")
+        || cmd.contains(" --watch") || cmd.contains(" -w") { return .Other }
+    // A single quoted jq filter can have its own pipes. Accept only a
+    // trailing literal filter, with no shell pipeline before or after it.
+    if cmd.contains("|") {
+        let .Ok(start) = try cmd.find(" --jq '") else { return .Other }
+        if !cmd.ends_with("'") || cmd[0..start].contains("|")
+            || (cmd.find_from("'", start + 7) ?? 0) != cmd.len() - 1 { return .Other }
+    }
+    if cmd == "gh pr checks" || cmd.starts_with("gh pr checks ") { return .Pull }
+    if cmd.starts_with("gh run view ") || cmd == "gh run list" || cmd.starts_with("gh run list ") { return .Run }
+    if cmd.starts_with("gh api ") && (cmd.contains("/actions/runs") || cmd.contains("/check-runs"))
+        && !cmd.contains(" -X") && !cmd.contains(" --method") && !cmd.contains(" -f") && !cmd.contains(" -F")
+        && !cmd.contains(" --field") && !cmd.contains(" --raw-field") && !cmd.contains(" --input") {
+        return .Run
+    }
+    .Other
+}
+
+priv fn codex_check(item: std.json.DocNode) -> Check {
+    let .Some(args) = item.get("command") else { return .Other }
+    if !args.is_array() || args.len() < 3 { return .Other }
+    let it = args.elems()
+    let .Some(first) = it.next(args) else { return .Other }
+    let program = std.path.file_name(first.as_str() ?? "") ?? ""
+    if program == "gh" {
+        let cmd = "gh"
+        while it.next(args) is .Some(arg) {
+            let .Some(word) = arg.as_str() else { return .Other }
+            cmd.push(" ")
+            cmd.push(word)
+        }
+        return github_check(cmd)
+    }
+    if args.len() != 3 || (program != "zsh" && program != "bash" && program != "sh") { return .Other }
+    let .Some(second) = it.next(args) else { return .Other }
+    let flag = second.as_str() ?? ""
+    if flag != "-lc" && flag != "-c" { return .Other }
+    let .Some(last) = it.next(args) else { return .Other }
+    github_check(last.as_str() ?? "")
+}
+
+priv fn missing_command(text: str) -> bool {
+    text.contains("command not found: ") || text.contains(": command not found")
+        || text.contains("is not recognized as the name of a cmdlet")
+}
+
+priv fn shell_issue(mut t: Tracker, check: Check, code: Option<i64>, error: str) {
+    if !t.advising { return }
+    if check is .Pull && (code ?? 0) == 8 { signal(mut t, "pending_checks") }
+    else if missing_command(error) { signal(mut t, "missing_command") }
+}
+
+priv fn mcp_issue(mut t: Tracker, text: str) {
+    if text.contains("Missing workspace_id") || text.contains("missing workspace_id")
+        || text.contains("Missing `workspace_id`") || text.contains("missing `workspace_id`") {
+        signal(mut t, "workspace_id")
+    }
+}
