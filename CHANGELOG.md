@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.8](https://github.com/matt-riley/laps/compare/v0.1.7...v0.1.8) (2026-12-26)
+
+
+### Features
+
+* make recommendations actionable and rank them by recent evidence ([#10](https://github.com/matt-riley/laps/issues/10)) ([5372de2](https://github.com/matt-riley/laps/commit/5372de2ff2d600c501c16489238153ec1911c5e9))
+
 ## [0.1.7](https://github.com/matt-riley/laps/compare/v0.1.6...v0.1.7) (2026-12-26)
 
 
