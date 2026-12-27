@@ -64,8 +64,7 @@ priv struct Session {
     runs: Vec<Run> = [], outer_runs: Vec<Run> = [], events: Vec<Event> = [],
 }
 
-@derive(Copy)
-priv struct Failure { index: u64, line: u64 }
+priv struct Failure { key: str, index: u64, line: u64 }
 
 priv struct Seen { scope: str, preview: bool, line: u64, content: str, index: u64, time_ms: i64 }
 
@@ -80,7 +79,7 @@ priv struct Tracker {
     recent: Vec<Command> = [],
     previous_key: str = "", chain: Sequence = Sequence {}, started_ms: i64 = -1,
     run: Run = Run {}, outer: Run = Run {},
-    reads: Map<str, Seen> = Map.new(), failed: Map<str, Failure> = Map.new(),
+    reads: Map<str, Seen> = Map.new(), failed: Vec<Failure> = [],
 }
 
 priv fn finish(mut run: Run, mut runs: Vec<Run>, name: str) {
@@ -193,8 +192,12 @@ priv fn observe(mut t: Tracker, name: str, key: str, error: bool, nested: bool, 
         if key.is_empty() {
             t.data.missing_args += 1
             t.failed.clear()
-        } else if error {
-            if t.failed.lookup(key) is .Some(prev) && t.data.calls - prev.index <= 10 {
+        } else {
+            // Keep one entry per command in call order. Either outcome
+            // supersedes the previous failure for this key.
+            let i = 0u64
+            while i < t.failed.len() && t.failed[i].key != key { i += 1 }
+            if t.failed.try_remove(i) is .Some(prev) && error {
                 if t.data.retries == 0 {
                     t.data.first_failure = prev.line
                     t.data.first_retry = t.line
@@ -204,8 +207,13 @@ priv fn observe(mut t: Tracker, name: str, key: str, error: bool, nested: bool, 
                 prior = prev.line
                 action = "failed again"
             }
-            t.failed.insert(key.clone(), Failure { index: t.data.calls, line: t.line })
-        } else { let _ = t.failed.remove(key) }
+            if error { t.failed.push(Failure { key: key.clone(), index: t.data.calls, line: t.line }) }
+        }
+    }
+    // The tenth following call can still match. Expire its predecessor
+    // afterwards, including when a non-shell tool advanced the window.
+    if !t.failed.is_empty() && t.data.calls - t.failed[0].index >= 10 {
+        let _ = t.failed.try_remove(0)
     }
     if t.detail {
         let status = if error { "error" } else { "ok" }
