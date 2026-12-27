@@ -75,7 +75,7 @@ test "waste handles timing fallback, missing clocks and backwards intervals" {
 }
 
 test "waste keeps Pi usage separate and excludes shared model responses and opaque results" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
         std.sys.write_text("/test.jsonl", """
 {"type":"session","id":"example"}
 {"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","name":"read","id":"a","arguments":{"path":"hidden"}}]}}

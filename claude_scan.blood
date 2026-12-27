@@ -34,7 +34,26 @@ priv fn claude_file(path: str, opts: Options) -> ClaudeFile
     }
 }
 
-priv fn scan_claude(opts: Options) -> History needs { std.sys.Fs } {
+priv fn claude_index(path: str, opts: Options) -> Option<ClaudeFile> needs { std.sys.Fs } {
+    let .Ok(file) = try claude_file(path, opts) else { return .None }
+    .Some(move file)
+}
+
+// A selected transcript with result ownership settled, ready for its replay.
+priv struct ClaudeReplay { path: str, owner: str, cwd: str, meta: Session, excluded: Set<str> }
+
+priv fn claude_replay(file: ClaudeReplay, opts: Options) -> Option<Session> needs { std.sys.Fs } {
+    let parser = Parser {
+        header: true,
+        claude: ClaudeState { active: true, owner: file.owner.clone(), cwd: file.cwd.clone(), excluded: file.excluded.clone() },
+        tracker: Tracker { measuring: estimates_enabled(opts), advising: signals_enabled(opts), detail: opts.command == "explain", data: file.meta.clone() },
+    }
+    let .Ok(p) = try parse_file(file.path, opts, move parser) else { return .None }
+    if !p.header { return .None }
+    .Some(complete(move p))
+}
+
+priv fn scan_claude(opts: Options) -> History needs { std.sys.Fs, std.tasks.Tasks } {
     let h = History {}
     let candidates: Vec<ClaudeFile> = []
     let positions: Map<str, u64> = Map.new()
@@ -42,9 +61,9 @@ priv fn scan_claude(opts: Options) -> History needs { std.sys.Fs } {
         let files: Vec<str> = []
         collect(root, opts.source, mut files, mut h.skipped)
         files.sort()
-        for path in files {
-            h.files += 1
-            let .Ok(file) = try claude_file(path, opts) else { h.skipped += 1; continue }
+        h.files += files.len()
+        for item in move in_order(std.tasks.par_map_dynamic(largest_first(files), 1, |job| Done { index: job.index, value: claude_index(job.path, opts) })) {
+            let .Some(file) = move item else { h.skipped += 1; continue }
             if file.meta.id.is_empty() { h.skipped += 1; continue }
             if positions.lookup(file.meta.id) is .Some(i) {
                 h.duplicates += 1
@@ -66,19 +85,19 @@ priv fn scan_claude(opts: Options) -> History needs { std.sys.Fs } {
         else { a.meta.id.cmp(b.meta.id) }
     }
     let known: Set<str> = Set.new()
+    let replays: Vec<ClaudeReplay> = []
     for file in move candidates {
-        let state = ClaudeState { active: true, owner: move file.owner, cwd: move file.cwd }
+        let excluded: Set<str> = Set.new()
         for id in move file.ids {
-            if id.starts_with("toolu_") && !known.insert(id.clone()) { state.excluded.insert(move id) }
+            if id.starts_with("toolu_") && !known.insert(id.clone()) { excluded.insert(move id) }
         }
         if !selected(file.meta, opts) { h.filtered += 1; continue }
-        let parser = Parser {
-            header: true, claude: move state,
-            tracker: Tracker { measuring: estimates_enabled(opts), advising: signals_enabled(opts), detail: opts.command == "explain", data: move file.meta },
-        }
-        let .Ok(p) = try parse_file(file.path, opts, move parser) else { h.skipped += 1; continue }
-        if !p.header { h.skipped += 1; continue }
-        h.sessions.push(complete(move p))
+        replays.push(ClaudeReplay { path: move file.path, owner: move file.owner, cwd: move file.cwd, meta: move file.meta, excluded: move excluded })
+    }
+    let paths: Vec<str> = []
+    for file in replays { paths.push(file.path.clone()) }
+    for item in move in_order(std.tasks.par_map_dynamic(largest_first(paths), 1, |job| Done { index: job.index, value: claude_replay(replays[job.index], opts) })) {
+        if move item is .Some(s) { h.sessions.push(move s) } else { h.skipped += 1 }
     }
     move h
 }

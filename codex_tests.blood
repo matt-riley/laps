@@ -93,7 +93,7 @@ test "direct exec fallback requires a matching id and an explicit exit code, and
 }
 
 test "Codex streams Zstandard windows, accepts a final line, skips corrupt streams and deduplicates plain copies" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
         std.sys.Fs.make_dir_all("/logs")?
         let data = "{\"type\":\"session_meta\",\"payload\":{\"id\":\"sample\"}}\n{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"text\":\""
         for i in 0..34000u64 { data.push("0123456789abcdef") }

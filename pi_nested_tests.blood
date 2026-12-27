@@ -1,7 +1,7 @@
 namespace laps
 
 test "nested read telemetry joins by child id and never prices wrapper usage" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
         std.sys.write_text("/nested.jsonl", """
 {"type":"session","id":"pi"}
 {"type":"message","message":{"role":"assistant","model":"gpt-5.4","usage":{"input":100,"totalTokens":600,"cost":{"input":0.0004,"total":0.8}},"content":[{"type":"toolCall","name":"codemode","id":"c"}]}}
@@ -24,7 +24,7 @@ test "nested read telemetry joins by child id and never prices wrapper usage" {
 }
 
 test "Pi nested shell matches exclude stale fingerprints and timings" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
         let entry = """
 {"type":"message","message":{"role":"toolResult","toolName":"codemode","toolCallId":"call","nestedCalls":{"complete":true,"calls":[{"name":"bash","id":"child","status":"ok","arguments":{"command":"private"},"durationMs":25}]},"details":{"lapsScope":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","lapsV1":[{"id":"child","name":"bash","digest":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","bytes":20}]}}}
 """

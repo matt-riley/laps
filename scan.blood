@@ -124,6 +124,42 @@ priv fn read_session(path: str, opts: Options) -> Session
     complete(move p)
 }
 
+priv struct Job { index: u64, path: str, cost: u64 }
+@derive(Copy)
+priv struct Done<U> { index: u64, value: U }
+
+// Files parse independently on every core. Start with the most expensive so a
+// huge recent log can't begin last and hold up the scan.
+priv fn largest_first(files: Vec<str>) -> Vec<Job> needs { std.sys.Fs } {
+    let jobs: Vec<Job> = []
+    for path in files {
+        let size = if (try std.sys.Fs.lstat(path)) is .Ok(meta) { meta.len } else { 0u64 }
+        // A compressed byte takes about five times the work of a plain one.
+        let cost = if path.ends_with(".zst") { size / 1024 * 5 } else { size / 1024 }
+        jobs.push(Job { index: jobs.len(), path: path.clone(), cost })
+    }
+    jobs.sort_by { a, b => if a.cost != b.cost { b.cost.cmp(a.cost) } else { a.index.cmp(b.index) } }
+    move jobs
+}
+
+// Return results in path order, so callers deduplicate as a sequential scan would.
+priv fn in_order<U>(move done: Vec<Done<U>>) -> Vec<U> {
+    done.sort_by { a, b => a.index.cmp(b.index) }
+    let out: Vec<U> = Vec.with_capacity(done.len())
+    for item in move done { out.push(move item.value) }
+    move out
+}
+
+// Drop filtered sessions inside the worker so they don't accumulate.
+priv enum Scanned { Skipped, Filtered, Found { session: Session } }
+
+priv fn scan_file(path: str, opts: Options) -> Scanned needs { std.sys.Fs } {
+    let .Ok(s) = try read_session(path, opts) else { return .Skipped }
+    if s.id.is_empty() { return .Skipped }
+    if !selected(s, opts) { return .Filtered }
+    .Found { session: move s }
+}
+
 priv fn collect(root: str, source: str, mut files: Vec<str>, mut skipped: u64)
     needs { std.sys.Fs } {
     let stack: Vec<str> = [root.clone()]
@@ -139,14 +175,16 @@ priv fn collect(root: str, source: str, mut files: Vec<str>, mut skipped: u64)
                 if e.kind == .Dir && e.name == "chunks" { continue }
                 if e.kind == .File && e.name != "transcript_full.jsonl" && e.name != "transcript.jsonl" { continue }
             }
-            if e.kind == .Dir || (e.kind == .File && (e.name.ends_with(".jsonl") || (source == "codex" && e.name.ends_with(".jsonl.zst")))) {
-                stack.push(std.path.join(path, e.name))
+            // The listing already gives the kind. Opening a file checks it again.
+            if e.kind == .Dir { stack.push(std.path.join(path, e.name)) }
+            else if e.kind == .File && (e.name.ends_with(".jsonl") || (source == "codex" && e.name.ends_with(".jsonl.zst"))) {
+                files.push(std.path.join(path, e.name))
             }
         }
     }
 }
 
-priv fn scan(opts: Options) -> History needs { std.sys.Fs } {
+priv fn scan(opts: Options) -> History needs { std.sys.Fs, std.tasks.Tasks } {
     if opts.source == "claude" { return scan_claude(opts) }
     if opts.source == "antigravity" { return scan_antigravity(opts) }
     let h = History {}
@@ -154,17 +192,19 @@ priv fn scan(opts: Options) -> History needs { std.sys.Fs } {
         let files: Vec<str> = []
         collect(root, opts.source, mut files, mut h.skipped)
         files.sort()
-        for path in files {
-            h.files += 1
-            if opts.source == "copilot" {
-                scan_copilot(mut h, path, opts)
-                continue
+        h.files += files.len()
+        if opts.source == "copilot" {
+            for file in move in_order(std.tasks.par_map_dynamic(largest_first(files), 1, |job| Done { index: job.index, value: copilot_file(job.path, opts) })) { copilot_merge(mut h, move file) }
+            continue
+        }
+        for item in move in_order(std.tasks.par_map_dynamic(largest_first(files), 1, |job| Done { index: job.index, value: scan_file(job.path, opts) })) {
+            match move item {
+                .Skipped => h.skipped += 1,
+                .Filtered => h.filtered += 1,
+                .Found { session } => {
+                    if h.ids.insert(session.id.clone()) { h.sessions.push(move session) } else { h.duplicates += 1 }
+                }
             }
-            let .Ok(s) = try read_session(path, opts) else { h.skipped += 1; continue }
-            if s.id.is_empty() { h.skipped += 1; continue }
-            if !selected(s, opts) { h.filtered += 1; continue }
-            if !h.ids.insert(s.id.clone()) { h.duplicates += 1; continue }
-            h.sessions.push(move s)
         }
     }
     move h

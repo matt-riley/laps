@@ -155,17 +155,29 @@ priv fn copilot_record(mut p: Parser, obj: std.json.DocNode) {
     }
 }
 
-priv fn scan_copilot(mut h: History, path: str, opts: Options) needs { std.sys.Fs } {
+// Keep only selected threads, so a worker releases every other timeline with
+// its file. The main ID survives filtering because it decides deduplication.
+priv struct CopilotFile { id: str, filtered: u64 = 0, sessions: Vec<Session> = [] }
+
+priv fn copilot_file(path: str, opts: Options) -> Option<CopilotFile> needs { std.sys.Fs } {
     let parser = Parser {
         copilot: CopilotState { active: true }, tracker: Tracker { measuring: estimates_enabled(opts), advising: signals_enabled(opts), detail: opts.command == "explain" },
     }
-    let .Ok(p) = try parse_file(path, opts, move parser) else { h.skipped += 1; return }
-    if !p.header { h.skipped += 1; return }
-    if !h.ids.insert(p.copilot.threads[0].data.id.clone()) { h.duplicates += 1; return }
+    let .Ok(p) = try parse_file(path, opts, move parser) else { return .None }
+    if !p.header { return .None }
     copilot_reset(mut p.copilot, "end")
     p.copilot.threads[0].data.invalid += p.tracker.data.invalid
+    let file = CopilotFile { id: p.copilot.threads[0].data.id.clone() }
     for thread in move p.copilot.threads {
-        if !selected(thread.data, opts) { h.filtered += 1; continue }
-        h.sessions.push(move thread.data)
+        if selected(thread.data, opts) { file.sessions.push(move thread.data) } else { file.filtered += 1 }
     }
+    .Some(move file)
+}
+
+// Count filtered threads only once the log wins deduplication.
+priv fn copilot_merge(mut h: History, move item: Option<CopilotFile>) {
+    let .Some(file) = move item else { h.skipped += 1; return }
+    if !h.ids.insert(move file.id) { h.duplicates += 1; return }
+    h.filtered += file.filtered
+    for s in move file.sessions { h.sessions.push(move s) }
 }

@@ -1,7 +1,7 @@
 namespace laps
 
 test "streaming scan deduplicates by session ID and accepts the last unterminated record" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
         std.sys.Fs.make_dir_all("/logs/sub")?
         let s = "{\"type\":\"session\",\"id\":\"abc\"}\n{\"type\":\"message\",\"message\":{\"role\":\"toolResult\",\"toolName\":\"ls\"}}"
         std.sys.write_text("/logs/sub/session.jsonl", s)?
@@ -22,5 +22,24 @@ test "a long record can cross two input windows" {
         assert s.invalid == 0
         assert s.calls == 1
         assert s.runs[0].first == 3
+    }
+}
+
+test "parallel scans keep path order when a later duplicate is larger" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/logs")?
+        let call = "\n{\"type\":\"message\",\"message\":{\"role\":\"toolResult\",\"toolName\":\"ls\"}}"
+        let small = "{\"type\":\"session\",\"id\":\"same\"}$call"
+        let large = small.clone()
+        for i in 0..200u64 { large.push(call) }
+        std.sys.write_text("/logs/a.jsonl", small)?
+        std.sys.write_text("/logs/b.jsonl", large)?
+        std.sys.write_text("/logs/c.jsonl", "not a session")?
+        std.sys.write_text("/logs/d.jsonl", "{\"type\":\"session\",\"id\":\"other\"}$call$call")?
+        let h = scan(Options { roots: ["/logs"] })
+        assert h.files == 4 && h.duplicates == 1 && h.skipped == 1
+        assert h.sessions.len() == 2
+        assert h.sessions[0].id == "same" && h.sessions[0].calls == 1
+        assert h.sessions[1].id == "other" && h.sessions[1].calls == 2
     }
 }

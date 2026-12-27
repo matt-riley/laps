@@ -92,7 +92,7 @@ test "Claude handles compaction, orphaned results, duplicate records and unfinis
 }
 
 test "Claude prefers the more complete resume and assigns shared tools before filters" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
         std.sys.Fs.make_dir_all("/logs/subagents")?
         let start = """
 {"type":"queue-operation","sessionId":"old"}
@@ -125,7 +125,7 @@ test "Claude prefers the more complete resume and assigns shared tools before fi
 }
 
 test "Claude fork starts at the new owner, breaks on malformed JSON and counts each gap once" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
         let text = """
 {"type":"user","sessionId":"older","cwd":"/tmp/old","message":{"content":[{"type":"tool_result","tool_use_id":"old"}]}}
 {"type":"user","sessionId":"newer","cwd":"/tmp/new","message":{"content":"start"}}

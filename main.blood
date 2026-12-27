@@ -261,7 +261,7 @@ priv fn default_roots(mut opts: Options, multi: bool) needs { std.sys.Env, std.s
 // Scan one installation at a time. Missing default roots are normal when
 // combining agents. Existing unreadable inputs still make a partial report.
 priv fn installed_history(mut local: Options) -> History
-    needs { std.sys.Env, std.sys.Fs, LocalSqlite } {
+    needs { std.sys.Env, std.sys.Fs, std.tasks.Tasks, LocalSqlite } {
     if (try default_roots(mut local, true)).is_err() { return History { skipped: 1 } }
     let paths = std.mem.take(mut local.roots)
     for path in move paths {
@@ -280,7 +280,7 @@ priv fn source_options(opts: Options, name: str) -> Options {
 }
 
 priv fn all_sources(opts: Options) -> u8
-    needs { std.sys.Env, std.sys.Fs, LocalSqlite, std.sys.Stdio } fails { std.sys.IoError } {
+    needs { std.sys.Env, std.sys.Fs, std.tasks.Tasks, LocalSqlite, std.sys.Stdio } fails { std.sys.IoError } {
     let advice = Advice { source: "all", as_of_ms: opts.as_of_ms }
     let waste = waste_report(opts)
     for name in SOURCES {
@@ -294,7 +294,7 @@ priv fn all_sources(opts: Options) -> u8
 }
 
 priv fn run_cli(args: Vec<str>) -> u8
-    needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Env, LocalSqlite }
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Env, std.tasks.Tasks, LocalSqlite }
     fails { Usage, std.sys.IoError } {
     if args.contains("--help") || args.contains("-h") {
         std.sys.Stdio.write_out(HELP)?
@@ -336,7 +336,7 @@ priv fn run_cli(args: Vec<str>) -> u8
 }
 
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Env } {
-    try { provide { LocalSqlite } { run_cli(std.os.args())? } } catch {
+    try { provide { LocalSqlite, std.tasks.PoolTasks } { run_cli(std.os.args())? } } catch {
         Usage { message } => { std.sys.Stdio.eprintln("laps: $message. See --help."); 2 }
         std.sys.IoError { .. } => { std.sys.Stdio.eprintln("laps: I/O error"); 1 }
     }

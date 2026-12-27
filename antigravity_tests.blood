@@ -8,7 +8,7 @@ priv fn agy_sample(text: str) -> Session {
 }
 
 test "Antigravity finds desktop and CLI transcripts, skips chunks and recognises earlier subagents" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
         let desktop = "/me/.gemini/antigravity/brain/main/.system_generated/logs"
         let cli = "/me/.gemini/antigravity-cli/brain/child/.system_generated/logs"
         std.sys.Fs.make_dir_all("$desktop/chunks/transcript_full")?
@@ -102,4 +102,23 @@ test "Antigravity never treats clipped arguments or output as identical evidence
 {"step_index":4,"source":"MODEL","type":"GENERIC","status":"DONE","content":"part"}
 """)
     assert s.reads == 3 && s.rereads == 1 && s.comparable == 0 && s.missing_args == 1
+}
+
+test "Antigravity skips copies from earlier roots and falls back from an unreadable copy" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let step = r#"{"step_index":0,"type":"USER_INPUT","status":"DONE"}"#
+        for dir in ["/logs/a/demo", "/logs/b/demo", "/backup/demo"] { std.sys.Fs.make_dir_all(dir)? }
+        std.sys.write_text("/logs/a/demo/transcript.jsonl", "damaged")?
+        std.sys.write_text("/logs/b/demo/transcript.jsonl", step)?
+        std.sys.write_text("/backup/demo/transcript.jsonl", step)?
+        let opts = Options { source: "antigravity", roots: ["/logs"] }
+        let h = scan(opts)
+        assert h.files == 2 && h.skipped == 1 && h.duplicates == 0 && h.sessions.len() == 1
+        // The backup is counted but never queued for parsing.
+        assert agy_paths("/backup", opts, mut h).is_empty()
+        assert h.files == 3 && h.duplicates == 1
+        opts.roots.push("/backup")
+        let both = scan(opts)
+        assert both.files == 3 && both.skipped == 1 && both.duplicates == 1 && both.sessions.len() == 1
+    }
 }
