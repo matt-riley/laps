@@ -56,21 +56,25 @@ priv fn oc_time(part: std.json.DocNode, state: std.json.DocNode) -> i64 {
     -1i64
 }
 
+priv fn oc_shell_placeholder(text: str) -> bool {
+    text == "(no output, exit code 0)" || text == "(no output)" || text == "Shell command output is no longer available."
+}
+
 // Keep comparisons within the tracker and skip pruned, truncated, external
 // or placeholder content. Never infer success from text printed by a tool.
-priv fn oc_output(part: std.json.DocNode, state: std.json.DocNode) -> str {
+priv fn oc_output(part: std.json.DocNode, state: std.json.DocNode, shell: bool) -> str {
     if state.get("time") is .Some(t) && t.get("compacted").is_some() { return "" }
     if part.get("time") is .Some(t) && t.get("pruned").is_some() { return "" }
     if state.get("metadata") is .Some(m) && flag_value(m, "truncated") { return "" }
     let value = field_text(state, "output")
+    if shell && oc_shell_placeholder(value) { return "" }
     if !value.is_empty() { return move value }
     let .Some(content) = state.get("content") else { return "" }
     if !content.is_array() || content.len() == 0 { return "" }
     let it = content.elems()
     while it.next(content) is .Some(block) {
         let text = field_text(block, "text")
-        if field_text(block, "type") != "text" || text.is_empty() || text == "(no output, exit code 0)"
-            || text == "(no output)" || text == "Shell command output is no longer available." { return "" }
+        if field_text(block, "type") != "text" || text.is_empty() || (shell && oc_shell_placeholder(text)) { return "" }
     }
     content.encode()
 }
@@ -144,7 +148,7 @@ priv fn oc_part(mut p: Parser, part: std.json.DocNode, message: str) {
     let name = oc_name(raw)
     let key = if state.get("input") is .Some(args) { oc_key(args, name) } else { "" }
     let error = status == "error"
-    let output = if !error && (name == "read" || name == "shell") { oc_output(part, state) } else { "" }
+    let output = if !error && (name == "read" || name == "shell") { oc_output(part, state, name == "shell") } else { "" }
     p.tracker.time_ms = oc_time(part, state)
     if p.tracker.measuring {
         p.tracker.runtime_ms = -1

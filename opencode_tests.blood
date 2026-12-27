@@ -70,3 +70,34 @@ test "OpenCode boundary events and malformed parts reset repeat detection" {
     assert s.invalid == 1 && s.retries == 0 && s.failed_bash == 5 && s.errors == 6
     assert !std.json.encode(s).contains("private")
 }
+
+test "OpenCode shell placeholders are unavailable in both output formats" {
+    let p = Parser { tracker: Tracker { measuring: true, advising: true } }
+    for placeholder in ["(no output)", "(no output, exit code 0)", "Shell command output is no longer available."] {
+        for i in 0..2u64 {
+            oc_sample(mut p, """
+{"type":"tool","tool":"bash","state":{"status":"completed","metadata":{"exit":0},"input":{"command":"demo"},"output":"$placeholder"}}
+""")
+        }
+        for i in 0..2u64 {
+            oc_sample(mut p, """
+{"type":"tool","name":"shell","state":{"status":"completed","metadata":{"exit":0},"input":{"command":"demo"},"content":[{"type":"text","text":"$placeholder"}]}}
+""")
+        }
+    }
+    let s = complete(move p)
+    let c = s.output_coverage ?? OutputCoverage {}
+    assert s.calls == 12 && c.candidates == 12 && c.unavailable == 12
+    assert s.opencode.compared == 0 && s.signals.is_empty() && s.duplicates.is_empty()
+}
+
+test "OpenCode file content can literally match a shell placeholder" {
+    let p = Parser { tracker: Tracker { measuring: true } }
+    for i in 0..2u64 {
+        oc_sample(mut p, """
+{"type":"tool","name":"read","state":{"status":"completed","input":{"filePath":"demo"},"content":[{"type":"text","text":"(no output)"}]}}
+""")
+    }
+    let s = complete(move p)
+    assert s.identical == 1 && s.duplicates.len() == 1 && s.duplicates[0].bytes == 11
+}

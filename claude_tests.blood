@@ -141,3 +141,25 @@ test "Claude fork starts at the new owner, breaks on malformed JSON and counts e
         assert s.claude.inherited == 1 && s.claude.unmatched == 1
     }
 }
+
+test "Claude shell placeholders in text blocks are unavailable without hiding real output" {
+    let p = Parser { claude: ClaudeState { active: true }, tracker: Tracker { measuring: true, advising: true } }
+    let doc = std.json.Doc.new()
+    let i = 0u64
+    for value in ["(Bash completed with no output)", "Command running in background", "<persisted-output>preview", "real text"] {
+        for j in 0..2u64 {
+            i += 1
+            consume(mut p, mut doc, """
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"$i","name":"Bash","input":{"command":"demo"}}]}}
+""")
+            consume(mut p, mut doc, """
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"$i","content":[{"type":"text","text":"$value"}]}]}}
+""")
+        }
+    }
+    let s = complete(move p)
+    let c = s.output_coverage ?? OutputCoverage {}
+    assert s.calls == 8 && c.candidates == 8 && c.unavailable == 6 && c.usable == 2
+    assert s.claude.compared == 1 && s.claude.unchanged == 1
+    assert s.duplicates.len() == 1 && s.duplicates[0].bytes == 9
+}
