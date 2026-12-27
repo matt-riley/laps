@@ -22,6 +22,10 @@ JSONL
   .sources[0].metrics.repeats == 0 and .sources[0].metrics.scenario_usd == null and
   (tostring | test("synthetic|example|/tmp") | not)'
 
+"$exe" waste --root "$fixture/session.jsonl" --json | jq -e '
+  .pi_nested.unverified_reads == 1 and .pi_nested.unverified_shell == 0 and
+  .totals.repeats == 0 and .totals.scenario_usd == null and .totals.estimated_tokens == 0'
+
 mkdir -p "$fixture/codex/sessions" "$fixture/codex/archived_sessions"
 cat > "$fixture/codex/archived_sessions/thread.jsonl" <<'JSONL'
 {"type":"session_meta","payload":{"id":"thread","cwd":"/tmp/example"}}

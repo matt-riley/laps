@@ -178,6 +178,15 @@ priv fn print_comparison(r: Comparison, json: bool) -> str {
         }
         if s.skipped + s.invalid + s.undated > 0 { out.push("  ·  ${s.skipped} skipped, ${s.invalid} invalid, ${s.undated} undated") }
         out.push("\n")
+        if s.source == "pi" {
+            let old = p.pi_nested ?? NestedStats {}
+            let recent = c.pi_nested ?? NestedStats {}
+            let before = old.unverified_reads + old.unverified_shell
+            let after = recent.unverified_reads + recent.unverified_shell
+            if before + after > 0 {
+                out.push("    Codemode  ·  $before → $after unverified repeat requests excluded from estimates\n")
+            }
+        }
         for rule in s.rules {
             out.push("    ${rule.rule}  ·  ${rule.previous_sessions} → ${plural(rule.current_sessions, "affected session")}\n")
         }

@@ -1,0 +1,73 @@
+namespace laps
+
+test "nested read telemetry joins by child id and never prices wrapper usage" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("/nested.jsonl", """
+{"type":"session","id":"pi"}
+{"type":"message","message":{"role":"assistant","model":"gpt-5.4","usage":{"input":100,"totalTokens":600,"cost":{"input":0.0004,"total":0.8}},"content":[{"type":"toolCall","name":"codemode","id":"c"}]}}
+{"type":"message","message":{"role":"toolResult","toolName":"codemode","toolCallId":"c","nestedCalls":{"complete":true,"calls":[{"id":"a","name":"read","status":"ok","durationMs":1.2,"arguments":{"path":"private"}},{"id":"b","name":"read","status":"ok","durationMs":32.6,"arguments":{"path":"private"}},{"id":"c","name":"read","status":"ok","durationMs":120,"arguments":{"path":"private"}}]},"details":{"lapsScope":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","lapsV1":[{"id":"c","name":"read","bytes":5,"digest":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"},{"id":"b","name":"read","bytes":5,"digest":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},{"id":"a","name":"read","bytes":5,"digest":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]}}}
+""")?
+        let o = options(["waste", "--root", "/nested.jsonl"], 0)?
+        let h = scan(o)
+        let r = waste_report(o)
+        measure(mut r, h, o)
+        rank_waste(mut r, o)
+        assert r.top.len() == 1 && r.top[0].previous_line == r.top[0].line
+        assert r.totals.repeats == 1 && r.totals.reads == 1 && r.totals.adjacent == 0
+        assert r.totals.runtime_ms == 33 && r.totals.timed == 1
+        assert r.totals.bytes == 5 && r.totals.estimated_tokens == 2
+        assert (r.totals.scenario_usd ?? -1.0) == 0.000008 && r.totals.pi_responses == 0
+        assert print_waste(r, false).contains("same batch on line")
+        let json = print_waste(r, true)
+        assert !json.contains("private") && !json.contains("bbbbbbbbbbbb") && !json.contains("aaaaaaaaaaaa")
+    }
+}
+
+test "Pi nested shell matches exclude stale fingerprints and timings" {
+    provide { std.sys.MemFs } {
+        let entry = """
+{"type":"message","message":{"role":"toolResult","toolName":"codemode","toolCallId":"call","nestedCalls":{"complete":true,"calls":[{"name":"bash","id":"child","status":"ok","arguments":{"command":"private"},"durationMs":25}]},"details":{"lapsScope":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","lapsV1":[{"id":"child","name":"bash","digest":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","bytes":20}]}}}
+"""
+        let log = "{\"type\":\"session\",\"id\":\"pi\"}\n"
+        log.push(entry)
+        log.push("\n")
+        log.push(entry.replace("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "dddddddddddddddddddddddddddddddd"))
+        log.push("\n")
+        log.push(entry.replace("lapsV1", "legacy").replace("25}", "-1}"))
+        log.push("\n")
+        log.push(entry.replace("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "bad"))
+        log.push("\n")
+        log.push(entry.replace("\"bytes\":20", "\"bytes\":0"))
+        log.push("\n")
+        log.push(entry.replace("\"name\":\"bash\",\"digest\"", "\"name\":\"read\",\"digest\""))
+        log.push("\n")
+        log.push(entry.replace("\"status\":\"ok\"", "\"status\":\"error\""))
+        log.push("\n")
+        log.push(entry)
+        std.sys.write_text("/shell.jsonl", log)?
+        let opts = options(["waste", "--root", "/shell.jsonl"], 0)?
+        let r = waste_report(opts)
+        measure(mut r, scan(opts), opts)
+        rank_waste(mut r, opts)
+        let n = r.pi_nested ?? NestedStats {}
+        assert !r.partial && r.calls == 8 && r.totals.repeats == 0
+        assert n.fingerprinted == 3 && n.unverified_shell == 5
+        assert n.unverified_timed == 4 && n.unverified_runtime_ms == 100
+        assert r.totals.scenario_usd.is_none() && r.totals.runtime_ms == 0
+        assert print_waste(r, false).contains("5 unverified repeat requests")
+    }
+}
+
+test "duplicate child IDs or repeated tag IDs disable telemetry for that batch" {
+    let doc = std.json.Doc.parse("""
+{"details":{"lapsScope":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","lapsV1":[{"id":"a","name":"read","bytes":12,"digest":"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"},{"id":"a","name":"read","bytes":12,"digest":"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"}]}}
+""")?
+    let calls = std.json.Doc.parse(r#"[{"id":"a"},{"id":"b"}]"#)?
+    assert telemetry(doc.root(), calls.root()).tags.is_empty()
+    let dup = std.json.Doc.parse(r#"[{"id":"a"},{"id":"a"}]"#)?
+    let one = std.json.Doc.parse("""
+{"details":{"lapsScope":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","lapsV1":[{"id":"a","name":"read","bytes":12,"digest":"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"}]}}
+""")?
+    assert telemetry(one.root(), calls.root()).tags.len() == 1
+    assert telemetry(one.root(), dup.root()).tags.is_empty()
+}

@@ -20,6 +20,44 @@ The executable uses the system SQLite library and runs without Blood,
 mise or the SQLite command-line tool. On Debian and Ubuntu the runtime
 package is `libsqlite3-0`.
 
+### Pi Codemode telemetry
+
+Install the optional [companion extension](extensions/laps.js) with Pi.
+The Laps binary works without it. Homebrew updates the binary only.
+
+```sh
+pi install git:github.com/matt-riley/laps@v0.1.11
+```
+
+Restart Pi or run `/reload`. After using Codemode, check the fingerprint
+count with `laps doctor --source pi --since 1d` and run `laps waste`.
+If you use a source checkout, `pi install /absolute/path/to/laps` also
+works. Choose one installation. The release archives include the same
+extension. Tested with Pi 1.11.0.
+
+The companion observes successful nested `read` and `bash` results. It adds
+a random scope ID and up to 256 records to the outer Codemode message's
+`details` in the local session. Each record contains the existing child ID
+and tool name, UTF-8 byte count and an HMAC-SHA256 fingerprint of the text.
+The key lives only in memory and changes on session start or extension
+reload. Equal text within a scope is linkable. The extension stores no
+extra arguments, commands, output text or key, and sends nothing over the
+network. It skips missing, blank, non-text and recognised truncated results.
+
+Laps joins records to `nestedCalls` by child ID within each wrapper.
+Only matching requests with the same fingerprint, byte count and scope
+qualify as confirmed repeats. Separate children in one batch can match.
+Their recorded durations may overlap, and the script can discard all the
+text before the model sees it. Laps uses the wrapper request's model rate
+when available and never attributes a whole wrapper response to a child.
+
+Old logs remain unchanged. Laps reports repeated successful nested
+requests without comparable results separately, including recorded child
+time when available. These counts can include polling or changed output.
+They add nothing to confirmed repeats, tokens, time or cost. In JSON,
+see `pi_nested` in `waste` and the per-source metrics in `doctor` and
+`compare`. Equality tags and scope IDs stay out of reports.
+
 ## Run
 
 ```sh
@@ -65,7 +103,7 @@ laps doctor --source pi --root ./logs
 ```
 
 Run this before interpreting a low repeat count. For example, a Pi Codemode
-log may expose a hundred successful reads without recording any individual
+log without the companion may expose a hundred successful reads without recording any individual
 results. Laps can count those calls but cannot tell whether the text changed.
 
 - **Usable output** counts successful file reads and shell calls with a
@@ -127,16 +165,16 @@ laps waste --source codex --project my-repo --bytes-per-token 3 --usd-per-millio
 ```
 
 `waste` looks for successful calls that repeated a result on a different
-line or row. A read must match a previous read in the same read-only run.
+line or row, or in distinct fingerprinted Pi children on one line.
+A read must match a previous read in the same read-only run.
 A shell command must match its nearest invocation within the previous ten
 completed calls. Both need the same request key and identical, nonempty
 captured output. A shell read can qualify both ways and counts once. Laps
 skips the first copy, failed calls, missing text and recognised truncated
-previews. It can compare direct Pi Bash results here, while opaque wrappers
-and nested calls without individual results contribute no estimate.
+previews. Opaque wrappers and unverified nested calls contribute no estimate.
 
-- **Tool time** sums recorded durations for matched calls in Codex, Copilot
-  and OpenCode where available. Check `timed` for coverage. Parallel work can
+- **Tool time** sums recorded durations for matched calls in Pi Codemode, Codex,
+  Copilot and OpenCode where available. Check `timed` for coverage. Parallel work can
   overlap. **Adjacent gaps** measure time between matching consecutive results
   up to 60 seconds apart, including waits and model work. The two measures
   overlap. Neither tells you how long a person waited.
@@ -524,7 +562,7 @@ Pi v3 JSONL is the tested format.
 | Batch | One outer Pi tool result. A single result can hold hundreds of calls. Nested order is the order in the log. Concurrent completion times can differ. |
 | Read-only run | Consecutive calls on the 15-tool allowlist in `model.blood`, based on Pi's diagnosis-nudge. Any other tool ends the run, including every Bash command. Reader errors still count. |
 | Reread | Another successful `read` with the same literal path, offset and limit in the same run. Missing and null ranges are equivalent. Relative and absolute paths remain distinct. |
-| Identical output | The previous matching read and this read both expose direct result content and their serialized content matches. Codemode usually only records individual arguments and status. |
+| Identical output | Direct reads compare serialized content. Nested reads compare matching companion fingerprints within one key scope. |
 | Repeat failure | The same Bash command string fails again within ten completed calls. A success for that command, edit, write, user boundary, gap or unknown Bash command resets the relevant history. |
 | Consecutive reads | An uninterrupted sequence of successful reads of exactly the same range, reaching the repeat limit across at least two outer results. Elapsed time is the span between first and last result timestamps. |
 | Outer only | Apply the reader list to top-level Pi results, treating Codemode as a run boundary. This approximates what a wrapper-only hook can see. |
@@ -561,13 +599,17 @@ mise exec -- blood test --tag vm --engine vm --seeds 256
 mise exec -- blood test --release --skip-tag vm
 mise exec -- blood build --release -o laps
 bash scripts/smoke.sh
+node --test scripts/pi-extension.test.mjs
 ```
 
 The normal suite includes the property test. Blood requires its VM to
 generate Tape inputs, so the native release pass excludes that tag.
 Tests use synthetic events and in-memory files. The smoke tests use jq
-and Python 3 with SQLite to create a temporary database. All tests run
-without any of the profiled agents installed.
+and Python 3 with SQLite to create a temporary database. These checks run
+without any of the profiled agents installed. For the optional real-host
+test, run `PI_BIN="$(mise which pi)" node scripts/pi-smoke.mjs ./laps`.
+It uses a temporary Pi profile, synthetic files and a scripted loopback
+provider to verify telemetry, privacy and the reader together.
 
 
 ## Licence

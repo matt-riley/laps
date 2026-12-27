@@ -1,0 +1,106 @@
+namespace laps
+
+// Only the counters below can enter a report. Keep equality tags in the
+// scanner, separate from both direct result text and unrelated key scopes.
+@derive(Copy, std.Json)
+priv struct NestedStats {
+    candidates: u64 = 0, fingerprinted: u64 = 0, confirmed: u64 = 0,
+    unverified_reads: u64 = 0, unverified_shell: u64 = 0,
+    unverified_timed: u64 = 0, unverified_runtime_ms: u64 = 0,
+}
+
+priv fn merge_nested(mut dest: Option<NestedStats>, src: Option<NestedStats>) {
+    let .Some(n) = src else { return }
+    let s = dest ?? NestedStats {}
+    s.candidates += n.candidates
+    s.fingerprinted += n.fingerprinted
+    s.confirmed += n.confirmed
+    s.unverified_reads += n.unverified_reads
+    s.unverified_shell += n.unverified_shell
+    s.unverified_timed += n.unverified_timed
+    s.unverified_runtime_ms += n.unverified_runtime_ms
+    dest = .Some(s)
+}
+
+priv fn unverified(mut t: Tracker, read: bool) {
+    if !t.measuring { return }
+    let s = t.data.pi_nested ?? NestedStats {}
+    if read { s.unverified_reads += 1 } else { s.unverified_shell += 1 }
+    if t.runtime_ms >= 0 {
+        s.unverified_timed += 1
+        s.unverified_runtime_ms += t.runtime_ms.to_u64()
+    }
+    t.data.pi_nested = .Some(s)
+}
+
+priv struct Tag { name: str, value: str, bytes: u64 }
+priv struct Batch { scope: str = "", tags: Map<str, Tag> = Map.new() }
+
+priv fn hex_tag(value: str, width: u64) -> bool {
+    if value.len() != width { return false }
+    for i in 0..width {
+        let c = value.byte(i)
+        if !(c >= 48 && c <= 57) && !(c >= 97 && c <= 102) { return false }
+    }
+    true
+}
+
+// Join by the child ID in this wrapper. Reject ambiguous IDs and malformed
+// batches rather than pairing by position (parallel results can reorder).
+priv fn telemetry(m: std.json.DocNode, calls: std.json.DocNode) -> Batch {
+    let .Some(details) = m.get("details") else { return Batch {} }
+    let .Some(rows) = details.get("lapsV1") else { return Batch {} }
+    let scope = field_text(details, "lapsScope")
+    if !hex_tag(scope, 32) || !rows.is_array() || rows.len() > 256 || calls.len() > 256 { return Batch {} }
+    let ids: Set<str> = Set.new()
+    let children = calls.elems()
+    while children.next(calls) is .Some(call) {
+        let id = field_text(call, "id")
+        if id.is_empty() || !ids.insert(move id) { return Batch {} }
+    }
+    let batch = Batch { scope }
+    let it = rows.elems()
+    while it.next(rows) is .Some(row) {
+        let id = field_text(row, "id")
+        let name = field_text(row, "name")
+        let digest = field_text(row, "digest")
+        let bytes = usage_count(row, "bytes")
+        if !ids.contains(id) || batch.tags.contains(id) || (name != "read" && name != "bash") ||
+            !hex_tag(digest, 64) || bytes == 0 { return Batch {} }
+        batch.tags.insert(move id, Tag { name, value: "$bytes/$digest", bytes })
+    }
+    move batch
+}
+
+priv fn child_ms(call: std.json.DocNode) -> i64 {
+    let .Some(duration) = call.get("durationMs") else { return -1 }
+    let ms = duration.as_f64() ?? -1.0
+    if ms >= 0.0 && ms <= 86400000.0 { return (ms + 0.5).to_u64().to_i64() }
+    -1
+}
+
+priv fn nested_call(mut t: Tracker, call: std.json.DocNode, batch: Batch, name: str, error: bool) {
+    let key = call_key(call, name)
+    let text = ""
+    t.pi_scope = "unknown"
+    t.text_bytes = .None
+    t.runtime_ms = child_ms(call)
+    if !error && (name == "read" || name == "bash") {
+        let n = t.data.pi_nested ?? NestedStats {}
+        n.candidates += 1
+        if batch.tags.get_view(field_text(call, "id")) is .Some(tag) && tag.name == name {
+            t.pi_scope = batch.scope.clone()
+            t.text_bytes = .Some(tag.bytes)
+            text = tag.value.clone()
+            n.fingerprinted += 1
+        }
+        if t.measuring { t.data.pi_nested = .Some(n) }
+    }
+    observe(mut t, name, key, error, true, text)
+    if name == "bash" {
+        let _ = compare_shell(mut t, name, key, error, text, github_check(key))
+    }
+    t.pi_scope = ""
+    t.runtime_ms = -1
+    t.text_bytes = .None
+}

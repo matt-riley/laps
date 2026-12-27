@@ -69,7 +69,7 @@ priv fn add_impact(mut row: Recommendation, s: Session, limit: u64) {
     let total = std.mem.take(mut row.impact) ?? Estimate {}
     let next = 0u64
     for d in s.duplicates {
-        if d.preview { continue }
+        if d.preview || d.previous_line == d.line { continue }
         if d.read {
             if row.rule != "identical_reads" { continue }
             while next < s.sequences.len() && s.sequences[next].last < d.line { next += 1 }

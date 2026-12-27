@@ -1,7 +1,6 @@
 namespace laps
 
-// Count opportunities before testing for repeats. Same-line matches and
-// changed output are not waste, even when both results were usable.
+// Count opportunities before testing for repeats.
 priv fn record_coverage(mut t: Tracker, key: str, text: str) {
     let counts = t.data.output_coverage ?? OutputCoverage {}
     counts.candidates += 1
@@ -16,6 +15,8 @@ priv fn record_coverage(mut t: Tracker, key: str, text: str) {
 // names or per-call examples from the underlying waste estimator.
 @derive(std.Json)
 priv struct Metrics {
+    @std.Json(omit_empty)
+    pi_nested: Option<NestedStats> = .None,
     sessions: u64 = 0, with_calls: u64 = 0, request_only: u64 = 0, undated: u64 = 0,
     calls: u64 = 0, errors: u64 = 0, retries: u64 = 0,
     errors_per_1000: Option<f64> = .None, retries_per_1000: Option<f64> = .None,
@@ -48,6 +49,7 @@ priv fn include_session(mut sample: Sample, s: Session) {
     sample.counts.rereads += s.rereads
     sample.counts.comparable += s.comparable
     sample.counts.nested += s.nested
+    merge_nested(mut sample.counts.pi_nested, s.pi_nested)
     sample.counts.opaque += s.opaque
     sample.counts.unfinished += s.unfinished
     sample.counts.missing_args += s.missing_args
@@ -90,7 +92,7 @@ priv fn health(h: History, m: Metrics, invalid: u64) -> str {
     if h.files == 0 { return "no_history" }
     if m.sessions == 0 { return "no_matches" }
     if m.calls == 0 { return "no_calls" }
-    if m.undated > 0 || m.usable < m.candidates || m.nested > 0 || m.opaque > 0 || m.missing_args > 0 ||
+    if m.undated > 0 || m.usable < m.candidates || m.opaque > 0 || m.missing_args > 0 ||
         m.unfinished > 0 || m.unmatched > 0 || m.unknown_exit > 0 || m.request_only > 0 ||
         m.timed < m.repeats || m.priced_repeats < m.repeats || m.previews_excluded > 0 { return "limited" }
     if m.candidates == 0 { return "no_candidates" }
@@ -114,9 +116,13 @@ priv fn inspect_history(h: History, opts: Options) -> Diagnosis {
     }
     if m.undated > 0 { notes.push("No valid start for ${plural(m.undated, "session")}. Excluded from date comparisons.") }
     if m.request_only > 0 { notes.push("Requests without recorded completions in ${plural(m.request_only, "session")}.") }
-    if m.nested > 0 || m.opaque > 0 {
-        notes.push("Codemode  ·  ${plural(m.nested, "nested call")} without individual output, ${plural(m.opaque, "opaque wrapper")}. Use direct tool results to measure repeats.")
+    if m.pi_nested is .Some(n) {
+        notes.push("Codemode  ·  ${n.fingerprinted}/${n.candidates} nested reads and shell calls fingerprinted  ·  ${n.confirmed} confirmed repeats.")
+        if n.fingerprinted < n.candidates {
+            notes.push("Check the Laps Pi extension for future calls. Empty or truncated output stays unmeasured.")
+        }
     }
+    if m.opaque > 0 { notes.push("Skipped ${plural(m.opaque, "opaque wrapper")} without a child list.") }
     if m.missing_args + m.unknown_exit + m.unmatched + m.unfinished > 0 {
         notes.push("All tools  ·  ${plural(m.missing_args, "missing key")}, ${plural(m.unknown_exit, "unknown exit")}, ${plural(m.unmatched, "unmatched result")}, ${plural(m.unfinished, "unfinished call")}.")
     }

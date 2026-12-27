@@ -86,14 +86,19 @@ priv struct Duplicate {
 // A Codex read can also match the shell rerun window. Keep the read match
 // and count only one duplicate for this completion.
 priv fn duplicate(mut t: Tracker, read: bool, github: bool, previous: u64, index: u64, time_ms: i64, bytes: u64, previous_preview: bool) {
-    if !t.measuring || previous == t.line || bytes == 0 { return }
+    if !t.measuring || (previous == t.line && t.pi_scope.is_empty()) || bytes == 0 { return }
     let size = t.data.duplicates.len()
     if size > 0 && t.data.duplicates[size - 1].index == t.data.calls { return }
+    if !t.pi_scope.is_empty() {
+        let n = t.data.pi_nested ?? NestedStats {}
+        n.confirmed += 1
+        t.data.pi_nested = .Some(n)
+    }
     let gap = interval_ms(time_ms, t.time_ms)
     t.data.duplicates.push(Duplicate {
         quote: t.quote.clone(), index: t.data.calls, previous_line: previous, line: t.line, read, github,
         preview: t.preview || previous_preview, bytes, runtime_ms: t.runtime_ms, usage: t.usage,
-        adjacent_ms: if t.data.calls == index + 1 && gap <= 60000 { gap } else { -1i64 },
+        adjacent_ms: if t.pi_scope.is_empty() && t.data.calls == index + 1 && gap <= 60000 { gap } else { -1i64 },
     })
 }
 
@@ -140,6 +145,8 @@ priv struct WasteHit {
 
 @derive(std.Json)
 priv struct WasteReport {
+    @std.Json(omit_empty)
+    pi_nested: Option<NestedStats> = .None,
     source: str, sort: str, previews_excluded: u64 = 0, partial: bool = false, bytes_per_token: u64, usd_per_million: Option<f64> = .None, pricing: str = "model", catalog_date: str = PRICE_DATE,
     scope: str = "Identical successful repeats. Output pricing is a scenario. Times overlap. Pi response usage is separate. Cash savings unknown.",
     sessions: u64 = 0, calls: u64 = 0, sessions_with_repeats: u64 = 0,
@@ -157,6 +164,7 @@ priv fn measure(mut report: WasteReport, h: History, opts: Options) {
     report.calls += summary.calls
     report.repeat_failures_excluded += summary.retries
     for s in h.sessions {
+        merge_nested(mut report.pi_nested, s.pi_nested)
         if s.duplicates.is_empty() { continue }
         let estimate = Estimate {}
         let first = 0u64

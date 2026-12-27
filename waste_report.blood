@@ -70,6 +70,18 @@ priv fn print_waste(r: WasteReport, json: bool) -> str {
         }
     } else if r.calls == 0 { out.push("No completed calls to assess.\n") }
     else { out.push("No comparable successful repeats matched. Missing output is excluded.\n") }
+    if r.pi_nested is .Some(n) {
+        out.push("\nPi Codemode  ·  ${n.fingerprinted}/${n.candidates} successful nested reads and shell calls fingerprinted\n")
+        out.push("  ${n.confirmed} confirmed repeats included above. Scripts can filter output before the model sees it.\n")
+        let pending = n.unverified_reads + n.unverified_shell
+        if pending > 0 {
+            out.push("  ${plural(pending, "unverified repeat request")}  ·  ${plural(n.unverified_reads, "read")}  ·  ${plural(n.unverified_shell, "shell call")}\n")
+            if n.unverified_timed > 0 {
+                out.push("  ${elapsed(n.unverified_runtime_ms)} recorded tool time across ${n.unverified_timed}/$pending unverified requests. Parallel work can overlap.\n")
+            }
+            out.push("  Output equality unknown. Excluded from repeated tokens, cost and confirmed time.\n")
+        }
+    }
     out.push("\nBy source  ·  repeats, recorded tool time, output token equivalents, estimated input cost\n")
     for group in r.sources {
         let c = group.coverage
@@ -89,7 +101,9 @@ priv fn print_waste(r: WasteReport, json: bool) -> str {
         for hit in r.top {
             let unit = if hit.source == "opencode" { "rows" } else { "lines" }
             let e = hit.estimate
-            out.push("  ${e.repeats}×  ${hit.source}  ${hit.project}  ${hit.id}  ·  $unit ${hit.previous_line} → ${hit.line}  ·  ~${e.estimated_tokens} tokens")
+            let pair = if hit.previous_line == hit.line { "same batch on line ${hit.line}" }
+                else { "$unit ${hit.previous_line} → ${hit.line}" }
+            out.push("  ${e.repeats}×  ${hit.source}  ${hit.project}  ${hit.id}  ·  $pair  ·  ~${e.estimated_tokens} tokens")
             append_subtotal(mut out, e)
             if e.timed > 0 { out.push("  ·  ${elapsed(e.runtime_ms)}") }
             out.push("\n")

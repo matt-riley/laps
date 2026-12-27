@@ -38,6 +38,8 @@ priv struct OutputCoverage {
 @derive(std.Json)
 priv struct Session {
     @std.Json(omit_empty)
+    pi_nested: Option<NestedStats> = .None,
+    @std.Json(omit_empty)
     output_coverage: Option<OutputCoverage> = .None,
     @std.Json(omit_empty)
     duplicates: Vec<Duplicate> = [],
@@ -65,9 +67,10 @@ priv struct Session {
 @derive(Copy)
 priv struct Failure { index: u64, line: u64 }
 
-priv struct Seen { preview: bool, line: u64, content: str, index: u64, time_ms: i64 }
+priv struct Seen { scope: str, preview: bool, line: u64, content: str, index: u64, time_ms: i64 }
 
 priv struct Tracker {
+    pi_scope: str = "",
     quote: InputRate = InputRate {},
     measuring: bool = false, preview: bool = false, runtime_ms: i64 = -1, usage: PiUsage = PiUsage {},
     text_bytes: Option<u64> = .None, advising: bool = false,
@@ -136,9 +139,8 @@ priv fn observe(mut t: Tracker, name: str, key: str, error: bool, nested: bool, 
     retry_rule: str = "repeat_failure") {
     t.data.calls += 1
     if nested { t.data.nested += 1 }
-    // Direct shells count in compare_shell, including shell-classified reads.
-    // Pi's nested calls have keys and status but no individual result text.
-    if t.measuring && !shell && !error && (name == "read" || (nested && name == "bash")) {
+    // All comparable shell results count in compare_shell.
+    if t.measuring && !shell && !error && name == "read" {
         record_coverage(mut t, key, content)
     }
     if error { t.data.errors += 1 }
@@ -160,15 +162,15 @@ priv fn observe(mut t: Tracker, name: str, key: str, error: bool, nested: bool, 
                     prior_ms = prev.time_ms
                     prior_preview = prev.preview
                     action = "reread"
-                    if !content.is_empty() && !prev.content.is_empty() {
+                    if t.pi_scope == prev.scope && !content.is_empty() && !prev.content.is_empty() {
                         t.data.comparable += 1
                         if content == prev.content {
                             t.data.identical += 1
                             action = "same output"
                         } else { action = "changed output" }
-                    }
+                    } else if nested && !prev.scope.is_empty() { unverified(mut t, true) }
                 }
-                t.reads.insert(key.clone(), Seen { preview: t.preview, line: t.line, content: content.clone(), index: t.data.calls, time_ms: t.time_ms })
+                t.reads.insert(key.clone(), Seen { scope: t.pi_scope.clone(), preview: t.preview, line: t.line, content: content.clone(), index: t.data.calls, time_ms: t.time_ms })
             } else { t.data.missing_args += 1 }
         }
     } else {

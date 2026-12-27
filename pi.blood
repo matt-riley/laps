@@ -27,7 +27,7 @@ priv fn remember(mut p: Parser, m: std.json.DocNode) {
     while it.next(content) is .Some(c) {
         if !c.is_object() || field_text(c, "type") != "toolCall" { continue }
         let name = field_text(c, "name")
-        if name != "bash" && name != "read" { continue }
+        if name != "bash" && name != "read" && name != "codemode" { continue }
         let id = field_text(c, "id")
         if !id.is_empty() {
             let key = call_key(c, name)
@@ -37,9 +37,10 @@ priv fn remember(mut p: Parser, m: std.json.DocNode) {
     }
 }
 
-priv fn expand(mut t: Tracker, block: std.json.DocNode) {
+priv fn expand(mut t: Tracker, block: std.json.DocNode, m: std.json.DocNode) {
     let .Some(items) = block.get("calls") else { invalid(mut t); return }
     if !items.is_array() { invalid(mut t); return }
+    let batch = telemetry(m, items)
     let complete = if block.get("complete") is .Some(v) { v.as_bool() ?? false } else { false }
     if !complete {
         t.data.incomplete += 1
@@ -55,7 +56,7 @@ priv fn expand(mut t: Tracker, block: std.json.DocNode) {
         } else if name.is_empty() || (status != "ok" && status != "error") {
             invalid(mut t)
         } else {
-            observe(mut t, name, call_key(call, name), status == "error", true)
+            nested_call(mut t, call, batch, name, status == "error")
             if !complete && reader(name) { t.run.partial = true }
         }
     }
@@ -68,10 +69,18 @@ priv fn result(mut p: Parser, m: std.json.DocNode) {
     if name.is_empty() { invalid(mut p.tracker); return }
     outer_result(mut p.tracker, name)
     if name == "codemode" {
-        p.tracker.recent.clear()
         p.tracker.data.wrappers += 1
+        p.tracker.preview = false
+        p.tracker.text_bytes = .None
+        p.tracker.usage = PiUsage {}
+        p.tracker.quote = InputRate {}
+        if p.pending.remove(field_text(m, "toolCallId")) is .Some(request) && request.name == name {
+            // The requesting model's input rate applies to the scenario. The
+            // assistant response usage cannot be assigned to any one child.
+            p.tracker.quote = request.quote.clone()
+        }
         if m.get("nestedCalls") is .Some(block) && block.is_object() {
-            expand(mut p.tracker, block)
+            expand(mut p.tracker, block, m)
         } else {
             p.tracker.data.opaque += 1
             boundary(mut p.tracker, "opaque")

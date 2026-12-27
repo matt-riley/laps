@@ -31,6 +31,7 @@ priv fn shell_failure(mut t: Tracker, request: str) {
 }
 
 priv struct Command {
+    scope: str,
     key: str, output: str, index: u64, line: u64, ok: bool, time_ms: i64, preview: bool,
     streak: u64, first: u64, started_ms: i64,
 }
@@ -73,7 +74,7 @@ priv fn compare_shell(mut t: Tracker, name: str, key: str, failed: bool, output:
         if !prev.ok { repeat.recovered_from = prev.line; break }
         repeat.repeat_ok += 1
         let action = "rerun"
-        if !prev.output.is_empty() && !output.is_empty() {
+        if prev.scope == t.pi_scope && !prev.output.is_empty() && !output.is_empty() {
             repeat.compared += 1
             if prev.output == output {
                 if t.advising && name != "read" && t.line != prev.line {
@@ -104,7 +105,7 @@ priv fn compare_shell(mut t: Tracker, name: str, key: str, failed: bool, output:
                     }
                 }
             } else { action = "changed output" }
-        }
+        } else if !t.pi_scope.is_empty() && !prev.scope.is_empty() { unverified(mut t, false) }
         if t.detail && t.data.events[t.data.events.len() - 1].action.is_empty() {
             let last = t.data.events.len() - 1
             t.data.events[last].previous_line = prev.line
@@ -118,7 +119,7 @@ priv fn compare_shell(mut t: Tracker, name: str, key: str, failed: bool, output:
         duplicate(mut t, name == "read", github, same_line, same_index, same_ms, bytes, same_preview)
     }
     t.recent.push(Command {
-        key: key.clone(), output: output.clone(), index: t.data.calls, line: t.line, ok: !failed, preview: t.preview,
+        scope: t.pi_scope.clone(), key: key.clone(), output: output.clone(), index: t.data.calls, line: t.line, ok: !failed, preview: t.preview,
         time_ms: t.time_ms, streak, first, started_ms: started,
     })
     repeat
