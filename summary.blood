@@ -122,22 +122,43 @@ priv fn total(h: History) -> Totals {
 @derive(std.Json)
 priv struct Hit { id: str, project: str, date: str, run: Run }
 
+// A max-heap keeps the worst displayed row at the root. Field order
+// defines the ranking. Positions preserve input order for exact ties.
+@derive(Eq, Ord)
+priv struct Rank {
+    repeats: std.Reverse<u64>, count: std.Reverse<u64>, id: str, first: u64,
+    session: u64, index: u64,
+}
+
+priv fn consider(mut best: std.BinaryHeap<Rank>, top: u64, id: str, session: u64,
+    index: u64, first: u64, count: u64, repeats: u64 = 0) {
+    let rank = Rank {
+        repeats: std.Reverse { value: repeats }, count: std.Reverse { value: count },
+        id: id.clone(), first, session, index,
+    }
+    if best.len() < top { best.push(move rank) }
+    else if best.peek_view() is .Some(last) && rank < last {
+        let _ = best.replace_top(move rank)
+    }
+}
+
 priv fn hits(sessions: Vec<Session>, top: u64, by_repeats: bool) -> Vec<Hit> {
-    let rows: Vec<Hit> = []
-    for s in sessions {
-        for r in s.runs {
+    let best: std.BinaryHeap<Rank> = std.BinaryHeap.new()
+    for i in 0..sessions.len() {
+        let s = sessions[i]
+        for j in 0..s.runs.len() {
+            let r = s.runs[j]
             if by_repeats && r.repeats == 0 { continue }
-            let date = if s.started.len() >= 10 { s.started[0..10].clone() } else { "unknown" }
-            rows.push(Hit { id: s.id.clone(), project: s.project.clone(), date, run: r.clone() })
+            consider(mut best, top, s.id, i, j, r.first, r.count, if by_repeats { r.repeats } else { 0u64 })
         }
     }
-    rows.sort_by { a, b =>
-        if by_repeats && a.run.repeats != b.run.repeats { b.run.repeats.cmp(a.run.repeats) }
-        else if a.run.count != b.run.count { b.run.count.cmp(a.run.count) }
-        else if a.id != b.id { a.id.cmp(b.id) }
-        else { a.run.first.cmp(b.run.first) }
+    let rows: Vec<Hit> = []
+    for rank in move std.BinaryHeap.into_sorted_vec(move best) {
+        let s = sessions[rank.session]
+        let date = if s.started.len() >= 10 { s.started[0..10].clone() } else { "unknown" }
+        rows.push(Hit { id: move rank.id, project: s.project.clone(), date, run: s.runs[rank.index].clone() })
     }
-    rows.slice(0, std.num.min(rows.len(), top))
+    move rows
 }
 
 @derive(std.Json)
@@ -151,23 +172,23 @@ priv struct Repetition {
 
 priv fn repetition(sessions: Vec<Session>, limit: u64, top: u64) -> Repetition {
     let stats = Repetition { limit }
-    let candidates: Vec<Match> = []
-    for s in sessions {
+    let best: std.BinaryHeap<Rank> = std.BinaryHeap.new()
+    for i in 0..sessions.len() {
+        let s = sessions[i]
         let before = stats.runs
-        for sequence in s.sequences {
+        for j in 0..s.sequences.len() {
+            let sequence = s.sequences[j]
             if sequence.count < limit { continue }
             if sequence.batches < 2 { stats.single_batch += 1; continue }
             stats.runs += 1
-            candidates.push(Match { id: s.id.clone(), project: s.project.clone(), sequence })
+            consider(mut best, top, s.id, i, j, sequence.first, sequence.count)
         }
         if stats.runs != before { stats.sessions += 1 }
     }
-    candidates.sort_by { a, b =>
-        if a.sequence.count != b.sequence.count { b.sequence.count.cmp(a.sequence.count) }
-        else if a.id != b.id { a.id.cmp(b.id) }
-        else { a.sequence.first.cmp(b.sequence.first) }
+    for rank in move std.BinaryHeap.into_sorted_vec(move best) {
+        let s = sessions[rank.session]
+        stats.examples.push(Match { id: move rank.id, project: s.project.clone(), sequence: s.sequences[rank.index] })
     }
-    stats.examples = candidates.slice(0, std.num.min(top, candidates.len()))
     move stats
 }
 
