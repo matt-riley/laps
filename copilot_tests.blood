@@ -10,7 +10,7 @@ priv fn copilot_sample(text: str) -> Session {
 }
 
 test "Copilot resolves its home, skips unrelated JSONL and separates interleaved agents" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
         let opts = options(["analyse", "--source", "github-copilot"], 0)?
         resolve_roots(mut opts, "/home/me")?
         assert opts.roots[0] == "/home/me/.copilot/session-state"

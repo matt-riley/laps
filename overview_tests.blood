@@ -1,7 +1,7 @@
 namespace laps
 
 test "doctor distinguishes empty text, previews and usable shell reads without double counting" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
         std.sys.write_text("/sample.jsonl", """
 {"type":"session_meta","payload":{"id":"private","timestamp":"2026-01-08T00:00:00Z"}}
 {"type":"turn_context","payload":{"model":"gpt-5.4"}}
@@ -42,7 +42,7 @@ test "compare rolls seven days from one clock and rejects unsupported filters" {
 }
 
 test "compare filters before aggregation, deduplicates, and keeps empty rates unknown" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
         std.sys.write_text("/one.jsonl", """
 {"type":"session","id":"one","timestamp":"2026-01-07T19:00:00-05:00","cwd":"/private/sample"}
 {"type":"message","message":{"role":"toolResult","toolName":"bash","isError":true,"content":[{"type":"text","text":"tsc: command not found"}]}}

@@ -8,7 +8,7 @@ priv fn agy_sample(text: str) -> Session {
 }
 
 test "Antigravity finds desktop and CLI transcripts, skips chunks and recognises earlier subagents" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
         let desktop = "/me/.gemini/antigravity/brain/main/.system_generated/logs"
         let cli = "/me/.gemini/antigravity-cli/brain/child/.system_generated/logs"
         std.sys.Fs.make_dir_all("$desktop/chunks/transcript_full")?

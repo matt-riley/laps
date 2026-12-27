@@ -160,7 +160,7 @@ priv fn print_doctor(report: Doctor, json: bool) -> str {
 }
 
 priv fn overview_reports(opts: Options) -> u8
-    needs { std.sys.Env, std.sys.Fs, LocalSqlite, std.sys.Stdio } fails { std.sys.IoError, Usage } {
+    needs { std.sys.Env, std.sys.Fs, std.tasks.Tasks, LocalSqlite, std.sys.Stdio } fails { std.sys.IoError, Usage } {
     let report = Doctor {}
     let periods = Windows {}
     for name in SOURCES {

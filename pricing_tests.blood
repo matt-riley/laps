@@ -1,7 +1,7 @@
 namespace laps
 
 test "pricing uses Codex context size and clears missing or mismatched turns" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
         std.sys.write_text("/example.jsonl", """
 {"type":"session_meta","payload":{"id":"demo","cwd":"/test"}}
 {"type":"turn_context","payload":{"turn_id":"a","model":"gpt-5.4"}}
@@ -27,7 +27,7 @@ test "pricing uses Codex context size and clears missing or mismatched turns" {
 }
 
 test "pricing prefers Pi input cost even on shared responses without charging context" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
         std.sys.write_text("/example.jsonl", """
 {"type":"session","id":"test"}
 {"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","name":"read","id":"a","arguments":{"path":"x"}}]}}

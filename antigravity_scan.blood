@@ -14,7 +14,26 @@ priv fn agy_id(path: str) -> str {
     label(filename)
 }
 
-priv fn scan_antigravity(opts: Options) -> History needs { std.sys.Fs } {
+priv struct AgyFile { session: Session, children: Vec<str> }
+
+priv fn agy_file(path: str, opts: Options) -> Option<AgyFile> needs { std.sys.Fs } {
+    let id = agy_id(path)
+    if id.is_empty() { return .None }
+    let parser = Parser {
+        agy: AgyState { active: true },
+        tracker: Tracker { measuring: estimates_enabled(opts), advising: signals_enabled(opts), detail: opts.command == "explain" && id.starts_with(opts.prefix) },
+    }
+    let .Ok(p) = try parse_file(path, opts, move parser) else { return .None }
+    if !p.header { return .None }
+    agy_flush(mut p)
+    p.tracker.data.id = move id
+    if p.tracker.data.project.is_empty() { p.tracker.data.project = "?" }
+    let children: Vec<str> = []
+    for child in p.agy.children.items_view() { children.push(child.clone()) }
+    .Some(AgyFile { session: move p.tracker.data, children })
+}
+
+priv fn scan_antigravity(opts: Options) -> History needs { std.sys.Fs, std.tasks.Tasks } {
     let h = History {}
     let children: Set<str> = Set.new()
     let sessions: Vec<Session> = []
@@ -26,24 +45,23 @@ priv fn scan_antigravity(opts: Options) -> History needs { std.sys.Fs } {
         for path in files {
             if path.ends_with("/transcript_full.jsonl") { let _ = full.insert(std.path.parent(path) ?? "") }
         }
-        for path in files {
+        let paths: Vec<str> = []
+        for path in move files {
             if path.ends_with("/transcript.jsonl") && full.contains(std.path.parent(path) ?? "") { continue }
-            h.files += 1
-            let id = agy_id(path)
-            if id.is_empty() { h.skipped += 1; continue }
-            if h.ids.contains(id) { h.duplicates += 1; continue }
-            let parser = Parser {
-                agy: AgyState { active: true },
-                tracker: Tracker { measuring: estimates_enabled(opts), advising: signals_enabled(opts), detail: opts.command == "explain" && id.starts_with(opts.prefix) },
-            }
-            let .Ok(p) = try parse_file(path, opts, move parser) else { h.skipped += 1; continue }
-            if !p.header { h.skipped += 1; continue }
-            agy_flush(mut p)
-            for child in p.agy.children.items_view() { let _ = children.insert(child.clone()) }
-            let _ = h.ids.insert(id.clone())
-            p.tracker.data.id = move id
-            if p.tracker.data.project.is_empty() { p.tracker.data.project = "?" }
-            sessions.push(move p.tracker.data)
+            paths.push(move path)
+        }
+        h.files += paths.len()
+        let parsed = in_order(std.tasks.par_map_dynamic(largest_first(paths), 1, |job| Done { index: job.index, value: agy_file(job.path, opts) }))
+        let i = 0u64
+        for item in move parsed {
+            // A copy of a session already read counts as a duplicate even if unreadable.
+            let copy = h.ids.contains(agy_id(paths[i]))
+            i += 1
+            if copy { h.duplicates += 1; continue }
+            let .Some(file) = move item else { h.skipped += 1; continue }
+            let _ = h.ids.insert(file.session.id.clone())
+            for child in move file.children { let _ = children.insert(move child) }
+            sessions.push(move file.session)
         }
     }
     // Parent descriptors can live in a different root. Resolve ownership

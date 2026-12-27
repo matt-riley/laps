@@ -155,17 +155,25 @@ priv fn copilot_record(mut p: Parser, obj: std.json.DocNode) {
     }
 }
 
-priv fn scan_copilot(mut h: History, path: str, opts: Options) needs { std.sys.Fs } {
+// One log holds the main thread first, then its subagents. An unreadable log
+// or one without a header gives no threads.
+priv fn copilot_file(path: str, opts: Options) -> Vec<Session> needs { std.sys.Fs } {
     let parser = Parser {
         copilot: CopilotState { active: true }, tracker: Tracker { measuring: estimates_enabled(opts), advising: signals_enabled(opts), detail: opts.command == "explain" },
     }
-    let .Ok(p) = try parse_file(path, opts, move parser) else { h.skipped += 1; return }
-    if !p.header { h.skipped += 1; return }
-    if !h.ids.insert(p.copilot.threads[0].data.id.clone()) { h.duplicates += 1; return }
+    let .Ok(p) = try parse_file(path, opts, move parser) else { return [] }
+    if !p.header { return [] }
     copilot_reset(mut p.copilot, "end")
     p.copilot.threads[0].data.invalid += p.tracker.data.invalid
-    for thread in move p.copilot.threads {
-        if !selected(thread.data, opts) { h.filtered += 1; continue }
-        h.sessions.push(move thread.data)
+    let sessions: Vec<Session> = []
+    for thread in move p.copilot.threads { sessions.push(move thread.data) }
+    move sessions
+}
+
+priv fn copilot_merge(mut h: History, move threads: Vec<Session>, opts: Options) {
+    if threads.is_empty() { h.skipped += 1; return }
+    if !h.ids.insert(threads[0].id.clone()) { h.duplicates += 1; return }
+    for s in move threads {
+        if selected(s, opts) { h.sessions.push(move s) } else { h.filtered += 1 }
     }
 }
