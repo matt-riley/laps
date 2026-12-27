@@ -1,6 +1,6 @@
 Package {
     name: "laps"
-    version: "0.1.8" // x-release-please-version
+    version: "0.1.9" // x-release-please-version
     entry: "laps.main"
     ffi: Ffi {
         symbols: ["laps_sqlite_*"]

@@ -1,6 +1,6 @@
 namespace laps
 
-priv const VERSION: str = "0.1.8" // x-release-please-version
+priv const VERSION: str = "0.1.9" // x-release-please-version
 
 priv const HELP: str = """
 laps   •   local Pi, Codex, Claude Code, Antigravity, OpenCode and GitHub Copilot CLI profiler
