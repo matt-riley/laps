@@ -106,7 +106,7 @@ priv fn options(args: Vec<str>, now: i64) -> Options fails { Usage } {
             "--project" => o.project = v.clone(),
             "--since" => {
                 if o.command == "compare" { since_arg = v.clone() }
-                else { o.cutoff = since(v, now)? }
+                else { o.cutoff = .Some(since(v, now)?) }
             }
             "--until" => {
                 if o.command != "compare" { fail Usage { message: "Use --until with compare" } }
@@ -163,7 +163,7 @@ priv fn options(args: Vec<str>, now: i64) -> Options fails { Usage } {
         }
         o.compare_end = end
         o.compare_start = start
-        o.cutoff = start - (end - start)
+        o.cutoff = .Some(start - (end - start))
     }
     if o.source == "all" && ((o.command != "recommend" && o.command != "waste" && !overview) || !o.roots.is_empty()) {
         fail Usage { message: "Use --source all with doctor, compare, recommend or waste and default roots only" }

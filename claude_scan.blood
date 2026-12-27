@@ -1,7 +1,7 @@
 namespace laps
 
 priv struct ClaudeFile {
-    path: str, owner: str, cwd: str, meta: Session, ids: Vec<str>, lines: u64,
+    path: str, owner: str, cwd: str, meta: Session, ids: Vec<str>, lines: u64, started: Option<std.time.Timestamp>,
 }
 
 // Claude transcripts have no dedicated header. Index only metadata and
@@ -28,8 +28,9 @@ priv fn claude_file(path: str, opts: Options) -> ClaudeFile
         } else { meta.id = move id }
     }
     if meta.project.is_empty() { meta.project = "?" }
+    let started: Option<std.time.Timestamp> = try std.time.parse_rfc3339(meta.started)
     ClaudeFile {
-        path: path.clone(), owner: move p.claude.owner, cwd: move p.claude.cwd,
+        started, path: path.clone(), owner: move p.claude.owner, cwd: move p.claude.cwd,
         meta, ids: move p.claude.ids, lines: p.tracker.line,
     }
 }
@@ -81,8 +82,16 @@ priv fn scan_claude(opts: Options) -> History needs { std.sys.Fs, std.tasks.Task
     // Assign ownership before applying filters so explain reproduces analyse.
     candidates.sort_by { a, b =>
         if a.meta.subagent != b.meta.subagent { if a.meta.subagent { Ordering.Greater } else { Ordering.Less } }
-        else if a.meta.started != b.meta.started { a.meta.started.cmp(b.meta.started) }
-        else { a.meta.id.cmp(b.meta.id) }
+        else {
+            // Compare instants regardless of offset or fractional precision.
+            // A missing timestamp cannot establish earlier ownership.
+            match (a.started, b.started) {
+                (.Some(x), .Some(y)) if x != y => x.cmp(y),
+                (.Some(_), .None) => Ordering.Less,
+                (.None, .Some(_)) => Ordering.Greater,
+                _ => a.meta.id.cmp(b.meta.id),
+            }
+        }
     }
     let known: Set<str> = Set.new()
     let replays: Vec<ClaudeReplay> = []

@@ -100,7 +100,7 @@ priv fn comparison(move windows: Windows, opts: Options) -> Comparison {
     let b = metrics(move windows.current, opts)
     let delta = change(a, b)
     Comparison {
-        previous_start: std.time.format_rfc3339(std.time.Timestamp { ns: opts.cutoff }),
+        previous_start: std.time.format_rfc3339(std.time.Timestamp { ns: opts.cutoff ?? 0i64 }),
         current_start: std.time.format_rfc3339(std.time.Timestamp { ns: opts.compare_start }),
         until: std.time.format_rfc3339(std.time.Timestamp { ns: opts.compare_end }),
         previous: move a, current: move b, delta, partial: windows.partial,

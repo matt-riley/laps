@@ -6,7 +6,7 @@ priv struct Options {
     source: str = "pi", top_level: bool = false,
     command: str = "analyse", prefix: str = "", project: str = "",
     roots: Vec<str> = [], archive: bool = false, json: bool = false,
-    cutoff: i64 = 0, repeat_limit: u64 = 3, top: u64 = 5, limits: Vec<u64> = [20, 30, 40, 50],
+    cutoff: Option<i64> = .None, repeat_limit: u64 = 3, top: u64 = 5, limits: Vec<u64> = [20, 30, 40, 50],
 }
 
 priv fn signals_enabled(opts: Options) -> bool {
@@ -26,10 +26,10 @@ priv fn selected(s: Session, opts: Options) -> bool {
     if opts.top_level && s.subagent { return false }
     if !s.id.starts_with(opts.prefix) { return false }
     if !opts.project.is_empty() && opts.project != s.project { return false }
-    if opts.cutoff != 0 || opts.command == "compare" {
+    if opts.cutoff is .Some(cutoff) {
         // Preserve undated sessions for the comparison's explicit exclusion count.
         let .Ok(start) = try std.time.parse_rfc3339(s.started) else { return opts.command == "compare" }
-        if start.ns < opts.cutoff || (opts.command == "compare" && start.ns >= opts.compare_end) { return false }
+        if start.ns < cutoff || (opts.command == "compare" && start.ns >= opts.compare_end) { return false }
     }
     true
 }
