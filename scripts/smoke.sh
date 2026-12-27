@@ -99,6 +99,8 @@ db.commit()
 db.close()
 PY
 
+python3 "$(dirname "$0")/test-opencode-readonly.py" "$exe"
+
 export XDG_DATA_HOME="$fixture"
 unset OPENCODE_DB
 "$exe" analyse --source opencode --json | jq -e '.totals.sessions == 2 and .totals.subagents == 1 and .totals.calls == 5 and .totals.identical == 1 and .totals.retries == 1 and .totals.opencode.recoveries == 1'

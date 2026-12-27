@@ -8,29 +8,33 @@
 #include <sys/stat.h>
 #include <errno.h>
 
-// A standalone WAL-mode backup has no sidecars. Ordinary SQLite opens can
-// try to create them even with READONLY. Use an immutable URI only in that
-// case. Never ignore a live WAL or a rollback journal.
-static int standalone_wal(const char *name) {
+// Use an immutable URI only for a standalone WAL-mode backup. Reject
+// incomplete sidecar pairs rather than creating files or hiding WAL frames.
+enum OpenMode { UNREADABLE, NORMAL, SNAPSHOT };
+
+static enum OpenMode open_mode(const char *name) {
     unsigned char header[20];
     FILE *f = fopen(name, "rb");
-    if (!f) return 0;
+    if (!f) return UNREADABLE;
     size_t n = fread(header, 1, sizeof(header), f);
     fclose(f);
-    if (n != sizeof(header) || header[18] != 2 || header[19] != 2) return 0;
+    if (n != sizeof(header) || header[18] != 2 || header[19] != 2) return NORMAL;
     const char *suffixes[] = {"-wal", "-shm", "-journal"};
+    int present[3];
     for (int i = 0; i < 3; ++i) {
         struct stat st;
         char *side = sqlite3_mprintf("%s%s", name, suffixes[i]);
-        if (!side) return 0;
-        int missing = lstat(side, &st) == -1 && errno == ENOENT;
+        if (!side) return UNREADABLE;
+        present[i] = lstat(side, &st) == 0;
+        int invalid = present[i] ? !S_ISREG(st.st_mode) : errno != ENOENT;
         sqlite3_free(side);
-        if (!missing) return 0;
+        if (invalid) return UNREADABLE;
     }
-    return 1;
+    if (present[0] != present[1]) return UNREADABLE;
+    return !present[0] && !present[2] ? SNAPSHOT : NORMAL;
 }
 
-static char *snapshot_uri(const char *name) {
+static char *readonly_uri(const char *name, enum OpenMode mode) {
     static const char hex[] = "0123456789ABCDEF";
     char *uri = malloc(3 * strlen(name) + 32);
     if (!uri) return NULL;
@@ -45,7 +49,9 @@ static char *snapshot_uri(const char *name) {
             *out++ = hex[*p & 15];
         }
     }
-    strcpy(out, "?immutable=1");
+    // SQLite's Unix VFS can create or rebuild the WAL index even for
+    // SQLITE_OPEN_READONLY. Keep locking and read WAL frames when present.
+    strcpy(out, mode == SNAPSHOT ? "?immutable=1" : "?readonly_shm=1");
     return uri;
 }
 
@@ -61,13 +67,11 @@ uintptr_t laps_sqlite_open(const unsigned char *path, size_t n) {
     free(name);
     if (!resolved) return 0;
     sqlite3 *db = NULL;
-    int flags = SQLITE_OPEN_READONLY;
-    if (standalone_wal(resolved)) {
-        name = snapshot_uri(resolved);
-        free(resolved);
-        if (!name) return 0;
-        flags |= SQLITE_OPEN_URI;
-    } else name = resolved;
+    int flags = SQLITE_OPEN_READONLY | SQLITE_OPEN_URI;
+    enum OpenMode mode = open_mode(resolved);
+    name = mode == UNREADABLE ? NULL : readonly_uri(resolved, mode);
+    free(resolved);
+    if (!name) return 0;
 #ifdef SQLITE_OPEN_NOFOLLOW
     flags |= SQLITE_OPEN_NOFOLLOW;
 #endif

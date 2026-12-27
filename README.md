@@ -431,7 +431,9 @@ outside this scanner.
 
 - Laps opens an existing database read-only, holds a read transaction and
   reads only session, message and part records and schema information.
-  SQLite handles live write-ahead logs. A standalone WAL-mode backup with
+  SQLite reads live write-ahead logs with a read-only shared-memory index.
+  If only one of `-wal` and `-shm` is present, Laps skips the database.
+  It never creates a missing sidecar. A standalone WAL-mode backup with
   no sidecars is treated as an immutable snapshot. Use a consistent SQLite
   backup when copying a live database. An empty, recognised database gives
   a zero-session report. A missing or unsupported database gives an error.
