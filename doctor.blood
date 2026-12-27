@@ -112,19 +112,19 @@ priv fn inspect_history(h: History, opts: Options) -> Diagnosis {
         if h.filtered > 0 { notes.push("No matching sessions. Check filters and archive settings.") }
         else { notes.push("No sessions found in the scanned inputs.") }
     }
-    if m.undated > 0 { notes.push("${m.undated} sessions without a valid start cannot be compared by date.") }
-    if m.request_only > 0 { notes.push("${m.request_only} sessions have requests without recorded completions.") }
+    if m.undated > 0 { notes.push("No valid start for ${plural(m.undated, "session")}. Excluded from date comparisons.") }
+    if m.request_only > 0 { notes.push("Requests without recorded completions in ${plural(m.request_only, "session")}.") }
     if m.nested > 0 || m.opaque > 0 {
-        notes.push("Codemode  ·  ${m.nested} nested calls lack individual output, ${m.opaque} opaque wrappers. Use direct tool results to measure repeats.")
+        notes.push("Codemode  ·  ${plural(m.nested, "nested call")} without individual output, ${plural(m.opaque, "opaque wrapper")}. Use direct tool results to measure repeats.")
     }
     if m.missing_args + m.unknown_exit + m.unmatched + m.unfinished > 0 {
-        notes.push("All tools  ·  ${m.missing_args} missing keys, ${m.unknown_exit} unknown exits, ${m.unmatched} unmatched results, ${m.unfinished} unfinished calls.")
+        notes.push("All tools  ·  ${plural(m.missing_args, "missing key")}, ${plural(m.unknown_exit, "unknown exit")}, ${plural(m.unmatched, "unmatched result")}, ${plural(m.unfinished, "unfinished call")}.")
     }
     if m.candidates > 0 && m.usable == 0 { notes.push("No usable results. Zero confirmed repeats is inconclusive.") }
     if m.usable < m.candidates {
         notes.push("Excluded from usable output  ·  ${plural(m.no_key, "missing key")}, ${m.unavailable} empty or unavailable, ${plural(m.previews, "preview")}.")
     }
-    if m.previews_excluded > 0 { notes.push("${m.previews_excluded} matching previews excluded from estimates.") }
+    if m.previews_excluded > 0 { notes.push("${plural(m.previews_excluded, "matching preview")} excluded from estimates.") }
     if m.timed < m.repeats { notes.push("Recorded tool time covers only repeats with durations.") }
     if m.priced_repeats < m.repeats { notes.push("Missing model rates. Use laps waste to inspect unpriced output.") }
     Diagnosis {
@@ -138,8 +138,8 @@ priv fn print_doctor(report: Doctor, json: bool) -> str {
     let out = "laps  /  doctor  ·  local history coverage\n"
     for d in report.sources {
         let m = d.metrics
-        out.push("\n${source_name(d.source)}  ·  ${d.status}  ·  ${m.with_calls}/${m.sessions} sessions with calls  ·  ${m.calls} calls\n")
-        out.push("  Inputs  ${d.files} scanned  ·  ${d.filtered} filtered  ·  ${d.duplicates} duplicates  ·  ${d.skipped} skipped  ·  ${d.invalid} invalid records\n")
+        out.push("\n${source_name(d.source)}  ·  ${d.status}  ·  ${m.with_calls}/${m.sessions} sessions with calls  ·  ${plural(m.calls, "call")}\n")
+        out.push("  Inputs  ${d.files} scanned  ·  ${d.filtered} filtered  ·  ${plural(d.duplicates, "duplicate")}  ·  ${d.skipped} skipped  ·  ${plural(d.invalid, "invalid record")}\n")
         if m.calls > 0 {
             out.push("  Usable output  ${m.usable}/${m.candidates} successful reads and shell calls")
             if m.rereads > 0 { out.push("  ·  ${m.comparable}/${m.rereads} rereads with comparable content") }

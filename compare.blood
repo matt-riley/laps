@@ -149,7 +149,7 @@ priv fn print_comparison(r: Comparison, json: bool) -> str {
     let out = "laps  /  compare  ·  session starts in UTC, end exclusive\n"
     out.push("  Previous  ${r.previous_start} to ${r.current_start}\n  Current   ${r.current_start} to ${r.until}\n")
     if r.partial { out.push("Partial scan. Check skipped inputs and invalid records below.\n") }
-    if r.undated > 0 { out.push("Excluded ${r.undated} sessions without a valid start.\n") }
+    if r.undated > 0 { out.push("Excluded ${plural(r.undated, "session")} without a valid start.\n") }
     if a.calls == 0 || b.calls == 0 { out.push("Insufficient activity. Both periods need completed calls to compare rates.\n") }
     out.push("\n")
     comparison_row(mut out, "Metric", ["Previous", "Current", "Change"])
@@ -179,7 +179,7 @@ priv fn print_comparison(r: Comparison, json: bool) -> str {
         if s.skipped + s.invalid + s.undated > 0 { out.push("  ·  ${s.skipped} skipped, ${s.invalid} invalid, ${s.undated} undated") }
         out.push("\n")
         for rule in s.rules {
-            out.push("    ${rule.rule}  ·  ${rule.previous_sessions} → ${rule.current_sessions} affected sessions\n")
+            out.push("    ${rule.rule}  ·  ${rule.previous_sessions} → ${plural(rule.current_sessions, "affected session")}\n")
         }
     }
     out.push("\nCheck source mix and usable output with laps doctor. Missing output can hide repeats.\n")

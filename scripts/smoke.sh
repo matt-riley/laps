@@ -253,3 +253,5 @@ test "$status" = 1
 jq -e '.partial and .sources[0].invalid == 1 and .undated > 0' "$fixture/partial.json"
 "$exe" compare --source pi --root "$fixture/periods" --until 2025-01-01 | grep -F 'Insufficient activity'
 "$exe" doctor --source pi --root "$fixture/session.jsonl" | grep -F 'Zero confirmed repeats is inconclusive.'
+"$exe" doctor --source copilot > "$fixture/doctor.txt" || test "$?" -eq 1
+grep -E '1 invalid record$' "$fixture/doctor.txt"
