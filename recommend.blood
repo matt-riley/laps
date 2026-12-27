@@ -67,15 +67,14 @@ priv fn qualifying_read(seq: Sequence, limit: u64) -> bool {
 priv fn add_impact(mut row: Recommendation, s: Session, limit: u64) {
     if row.rule != "identical_reads" && row.rule != "unchanged_shell" && row.rule != "github_checks" { return }
     let total = std.mem.take(mut row.impact) ?? Estimate {}
-    let next = 0u64
     for d in s.duplicates {
         if d.preview || d.previous_line == d.line { continue }
         if d.read {
             if row.rule != "identical_reads" { continue }
-            while next < s.sequences.len() && s.sequences[next].last < d.line { next += 1 }
-            if next >= s.sequences.len() { continue }
-            let seq = s.sequences[next]
-            if !qualifying_read(seq, limit) || d.previous_line < seq.first || d.line <= seq.first { continue }
+            // Physical lines can run backwards (Antigravity) or be shared
+            // by several calls. Match the sequence from replay instead.
+            let .Some(i) = d.sequence else { continue }
+            if i >= s.sequences.len() || !qualifying_read(s.sequences[i], limit) { continue }
         } else if row.rule == "identical_reads" || d.github != (row.rule == "github_checks") { continue }
         tally_duplicate(mut total, d, d.quote)
     }

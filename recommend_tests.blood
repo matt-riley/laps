@@ -309,3 +309,65 @@ test "recommend prices only the matching repeat kind and qualifying read sequenc
         }
     }
 }
+
+test "recommend follows replay order when read results precede their planner" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        std.sys.write_text("/reordered.jsonl", """
+{"step_index":3,"source":"MODEL","type":"GENERIC","status":"DONE","content":"abcd"}
+{"step_index":2,"source":"MODEL","type":"GENERIC","status":"DONE","content":"abcd"}
+{"step_index":0,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"read_file","args":{"Path":"a"}},{"name":"read_file","args":{"Path":"a"}},{"name":"read_file","args":{"Path":"a"}}]}
+{"step_index":1,"source":"MODEL","type":"GENERIC","status":"DONE","content":"abcd"}
+""")?
+        let opts = options(["recommend", "--source", "agy", "--root", "/reordered.jsonl"], 0)?
+        let report = Advice { source: opts.source.clone() }
+        advise(mut report, scan(opts), opts)
+        assert report.recommendations.len() == 1
+        let row = report.recommendations[0]
+        assert row.rule == "identical_reads" && row.repeat_calls == 2
+        assert row.sources[0].example.first == 4 && row.sources[0].example.last == 1
+        let impact = row.impact ?? Estimate {}
+        assert impact.repeats == 2 && impact.bytes == 8
+    }
+}
+
+test "recommend excludes interleaved rereads within the physical line range of a different sequence" {
+    let t = Tracker { advising: true, measuring: true, line: 3 }
+    observe(mut t, "read", "a", false, false, "extra")
+    t.line = 4
+    observe(mut t, "ls", "", false, false)
+    t.line = 5
+    observe(mut t, "read", "a", false, false, "extra")
+    for i in [2u64, 6u64, 7u64] {
+        t.line = i
+        observe(mut t, "read", "b", false, false, "ok")
+    }
+    boundary(mut t, "end")
+    let report = Advice { source: "antigravity" }
+    session_advice(mut report, "antigravity", t.data, 3)
+    assert t.data.duplicates.len() == 3
+    let impact = report.recommendations[0].impact ?? Estimate {}
+    assert impact.repeats == 2 && impact.bytes == 4
+}
+
+test "recommend counts only finalized read sequences when measuring impact" {
+    let t = Tracker { advising: true, measuring: true }
+    for i in 1..4u64 {
+        t.line = i
+        observe(mut t, "read", "a", false, false, "ok")
+    }
+    for i in 4..7u64 {
+        t.line = i
+        observe(mut t, "read", "b", false, false, "extra")
+    }
+    assert t.data.sequences.len() == 1 && t.data.duplicates.len() == 4
+    let partial = Advice { source: "pi" }
+    session_advice(mut partial, "pi", t.data, 3)
+    let first = partial.recommendations[0].impact ?? Estimate {}
+    assert first.repeats == 2 && first.bytes == 4
+
+    boundary(mut t, "end")
+    let complete = Advice { source: "pi" }
+    session_advice(mut complete, "pi", t.data, 3)
+    let both = complete.recommendations[0].impact ?? Estimate {}
+    assert both.repeats == 4 && both.bytes == 14
+}
