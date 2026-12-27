@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.1.13](https://github.com/matt-riley/laps/compare/v0.1.12...v0.1.13) (2026-12-27)
+
+
+### Bug Fixes
+
+* attribute read impact by replay sequence ([#21](https://github.com/matt-riley/laps/issues/21)) ([3981e5d](https://github.com/matt-riley/laps/commit/3981e5dc96e67fed7aa877719a7c7d098754ebc1))
+* compare session starts and recurrence dates in UTC ([#25](https://github.com/matt-riley/laps/issues/25)) ([add213f](https://github.com/matt-riley/laps/commit/add213f20a99814e84b65032b775c96d2bc46cbb))
+* exclude shell output placeholders in Claude and OpenCode ([#27](https://github.com/matt-riley/laps/issues/27)) ([6ef34f2](https://github.com/matt-riley/laps/commit/6ef34f29cfffd09146e31679a2111b9756d1469e))
+* keep OpenCode WAL sidecars read-only ([#26](https://github.com/matt-riley/laps/issues/26)) ([64ff2f4](https://github.com/matt-riley/laps/commit/64ff2f41e6bd62837d0032a4b9f9bf354980a13b))
+* make ranked session IDs usable with explain ([#20](https://github.com/matt-riley/laps/issues/20)) ([7b5af4e](https://github.com/matt-riley/laps/commit/7b5af4e146fc02e2cac1ad5f1e93bcdfc9bb19a8))
+* report incomplete Pi telemetry and exclude flagged previews ([#23](https://github.com/matt-riley/laps/issues/23)) ([e5265db](https://github.com/matt-riley/laps/commit/e5265db2c19c3fc7bf0511d93747970acf4ae2b0))
+
+
+### Performance Improvements
+
+* bound read rankings by the requested row count ([#22](https://github.com/matt-riley/laps/issues/22)) ([62df21f](https://github.com/matt-riley/laps/commit/62df21f6fc5d275fc1da47ed1d344c612d6a808f))
+* expire failed commands after the retry window ([#24](https://github.com/matt-riley/laps/issues/24)) ([17afa7a](https://github.com/matt-riley/laps/commit/17afa7a409e2731c2af24aa07e01c02dd99d633b))
+
 ## [0.1.12](https://github.com/matt-riley/laps/compare/v0.1.11...v0.1.12) (2026-12-27)
 
 
