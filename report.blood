@@ -12,7 +12,24 @@ priv fn number(mut out: str, n: u64, width: u64) {
     std.text.push_pad_start(mut out, "$n", width, std.text.Char(32))
 }
 
-priv fn print_hits(mut out: str, title: str, rows: Vec<Hit>, units: str) {
+// Check the entire selection, including sessions outside the displayed top N.
+priv fn shared_prefixes(sessions: Vec<Session>) -> Set<str> {
+    let seen: Set<str> = Set.new()
+    let shared: Set<str> = Set.new()
+    for s in sessions {
+        if s.id.len() < 12 { continue }
+        let prefix = s.id[0..12]
+        if !seen.insert(prefix.clone()) { let _ = shared.insert(prefix.clone()) }
+    }
+    move shared
+}
+
+priv fn display_id(id: str, shared: Set<str>) -> str {
+    if id.len() <= 12 || shared.contains(id[0..12]) { return id.clone() }
+    id[0..12].clone()
+}
+
+priv fn print_hits(mut out: str, title: str, rows: Vec<Hit>, units: str, shared: Set<str>) {
     if rows.is_empty() { return }
     out.push("\n$title\n")
     out.push("  Calls  Batches  Rereads  Next                Session       Date        Project · $units\n")
@@ -23,7 +40,7 @@ priv fn print_hits(mut out: str, title: str, rows: Vec<Hit>, units: str) {
         number(mut out, r.repeats, 9)
         out.push("  ")
         std.text.push_pad_end(mut out, r.next_tool, 20, std.text.Char(32))
-        let prefix = hit.id[0..std.num.min(hit.id.len(), 12u64)]
+        let prefix = display_id(hit.id, shared)
         out.push("$prefix  ${hit.date}  ${hit.project} · ${r.first}")
         if r.last != r.first { out.push("–${r.last}") }
         if r.partial { out.push(" (partial)") }
@@ -63,12 +80,12 @@ priv fn print_simulation(mut out: str, rows: Vec<Threshold>, compact: bool) {
     out.push("Outer only counts runs with Codemode left unexpanded. Columns can overlap.\n")
 }
 
-priv fn print_repetition(mut out: str, stats: Repetition, units: str) {
+priv fn print_repetition(mut out: str, stats: Repetition, units: str, shared: Set<str>) {
     out.push("\nSame read ${stats.limit}+ times in a row across multiple batches\n")
     out.push("${plural(stats.runs, "sequence")} in ${plural(stats.sessions, "session")} · ${stats.single_batch} single-batch sequences excluded\n")
     for item in stats.examples {
         let r = item.sequence
-        let prefix = item.id[0..std.num.min(item.id.len(), 12u64)]
+        let prefix = display_id(item.id, shared)
         out.push("  ${r.count}×  $prefix  ${item.project} · $units ${r.first}–${r.last}")
         if r.elapsed_ms >= 0 { out.push(" · ${r.elapsed_ms} ms") }
         if r.identical == r.count - 1 { out.push(" · identical output") }
@@ -99,6 +116,7 @@ priv fn timeline(mut out: str, events: Vec<Event>, unit: str) {
 priv fn render(h: History, opts: Options) -> str {
     let r = report(h, opts)
     if opts.json { return "${std.json.encode(r)}\n" }
+    let shared = shared_prefixes(h.sessions)
     let t = r.totals
     let codex = opts.source == "codex"
     let claude = opts.source == "claude"
@@ -156,7 +174,7 @@ priv fn render(h: History, opts: Options) -> str {
         if !r.failure_streaks.is_empty() {
             out.push("\nConsecutive $shell errors · longest per thread, including different commands\n")
             for hit in r.failure_streaks {
-                let prefix = hit.id[0..std.num.min(hit.id.len(), 12u64)]
+                let prefix = display_id(hit.id, shared)
                 let run = hit.run
                 out.push("  ${run.count}×  $prefix  ${hit.project} · $units ${run.first}–${run.last}")
                 if run.requests > 0 { out.push(" · ${plural(run.requests, "assistant message")}") }
@@ -167,7 +185,7 @@ priv fn render(h: History, opts: Options) -> str {
         if !r.unchanged_shell.is_empty() {
             out.push("\nShell reruns with unchanged output · total per session and one example\n")
             for hit in r.unchanged_shell {
-                let prefix = hit.id[0..std.num.min(hit.id.len(), 12u64)]
+                let prefix = display_id(hit.id, shared)
                 let ex = hit.example
                 out.push("  ${hit.count}×  $prefix  ${hit.project} · $units ${ex.first}–${ex.last}")
                 if ex.batches == ex.count { out.push(" · ${ex.count} in a row") }
@@ -178,12 +196,12 @@ priv fn render(h: History, opts: Options) -> str {
         if !r.repeat_failures.is_empty() {
             out.push("\nRepeated $shell failures · first matching pair per session\n")
             for pair in r.repeat_failures {
-                let prefix = pair.id[0..std.num.min(pair.id.len(), 12u64)]
+                let prefix = display_id(pair.id, shared)
                 out.push("  ${pair.count}×  $prefix  ${pair.project} · $units ${pair.previous_line} → ${pair.line}\n")
             }
         }
-        print_hits(mut out, "Most repeated reads in one streak", r.repeated, units)
-        print_hits(mut out, "Longest read-only streaks", r.longest, units)
+        print_hits(mut out, "Most repeated reads in one streak", r.repeated, units, shared)
+        print_hits(mut out, "Longest read-only streaks", r.longest, units, shared)
         if copilot {
             out.push("\nEach completion is one batch. Subagents have separate timelines within the same log.\n")
         } else if oc {
@@ -195,9 +213,9 @@ priv fn render(h: History, opts: Options) -> str {
         } else if codex {
             out.push("\nA batch is one completion. Shell repeats match command and working directory.\n")
         } else { out.push("\nA batch is one Pi result. Repeats match path and range within a streak.\n") }
-        if opts.command == "analyse" { out.push("Inspect a session with laps explain ID and the same source flags.\n") }
+        if opts.command == "analyse" { out.push("Inspect a session with laps explain ID using the same source, roots and filters.\n") }
     }
-    print_repetition(mut out, r.consecutive, units)
+    print_repetition(mut out, r.consecutive, units, shared)
     if copilot {
         out.push("\nCoverage   ${t.copilot.duplicates} duplicate results · ${t.copilot.unmatched} unmatched results · ${t.unfinished} unfinished requests\n")
         out.push("           ${t.copilot.denied} denied tools (included in errors) · ${t.missing_args} missing keys\n")
