@@ -48,6 +48,26 @@ test "failed commands must match exactly within ten calls and reset on success o
     assert t.data.retries == 1
 }
 
+test "retry history retains only the last ten calls and replaces matching failures" {
+    let t = Tracker { detail: true }
+    for i in 1..101u64 {
+        t.line = i
+        observe(mut t, "bash", "distinct-$i", true, false)
+        assert t.failed.len() <= 10
+    }
+    t.line = 101
+    observe(mut t, "bash", "distinct-91", true, false)
+    assert t.data.retries == 1 && t.data.events[100].previous_line == 91
+    t.line = 102
+    observe(mut t, "bash", "distinct-91", true, false)
+    assert t.data.retries == 2 && t.data.events[101].previous_line == 101
+    observe(mut t, "bash", "distinct-91", false, false)
+    observe(mut t, "bash", "distinct-91", true, false)
+    assert t.data.retries == 2
+    for i in 0..10u64 { observe(mut t, "ls", "", false, false) }
+    assert t.failed.is_empty()
+}
+
 @tag("vm")
 test "random streak lengths agree with the one nudge per run rule" (seed: u64, mut tape: std.Tape) {
     let t = Tracker {}
