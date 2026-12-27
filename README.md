@@ -217,7 +217,7 @@ assistant events, and explicit Antigravity planner model fields.
    unit price. This also works for a shared response. Its total cost stays
    out of the single-tool usage figures.
 2. **Published rate** (`catalog` or `catalog-long`). The offline
-   [rate table](pricing.blood) uses exact model IDs and standard USD prices
+   [rate table](src/analysis/pricing.blood) uses exact model IDs and standard USD prices
    checked on 26 December 2026 against [OpenAI](https://developers.openai.com/api/docs/pricing.md),
    [Codex model pages](https://developers.openai.com/api/docs/models/gpt-5.3-codex),
    [Anthropic](https://platform.claude.com/docs/en/about-claude/pricing)
@@ -572,7 +572,7 @@ Pi v3 JSONL is the tested format.
 | --- | --- |
 | Completed calls | Count direct tool results and finished nested calls in recorded order. Replace each Codemode wrapper with its children. Opaque wrappers contribute no guessed calls. |
 | Batch | One outer Pi tool result. A single result can hold hundreds of calls. Nested order is the order in the log. Concurrent completion times can differ. |
-| Read-only run | Consecutive calls on the 15-tool allowlist in `model.blood`, based on Pi's diagnosis-nudge. Any other tool ends the run, including every Bash command. Reader errors still count. |
+| Read-only run | Consecutive calls on the [15-tool allowlist](src/analysis/model.blood), based on Pi's diagnosis-nudge. Any other tool ends the run, including every Bash command. Reader errors still count. |
 | Reread | Another successful `read` with the same literal path, offset and limit in the same run. Missing and null ranges are equivalent. Relative and absolute paths remain distinct. |
 | Identical output | Direct reads compare serialized content. Nested reads compare matching companion fingerprints within one key scope. |
 | Repeat failure | The same Bash command string fails again within ten completed calls. A success for that command, edit, write, user boundary, gap or unknown Bash command resets the relevant history. |
@@ -593,6 +593,20 @@ counts immediately following edit/write calls, regardless of outcome.
 The separate consecutive-read rule defaults to three. Replaying recorded
 activity cannot establish which alerts a live hook delivered, whether a
 read was useful or what an intervention would have changed.
+
+## Project layout
+
+Laps is one Blood package. Start at [`src/main.blood`](src/main.blood) for CLI
+options and command dispatch. Tests live beside the code they cover in
+`*_tests.blood` files.
+
+| Directory | What lives here |
+| --- | --- |
+| [`src/scan/`](src/scan/) | Shared session discovery and parsing, with a directory for each agent. The [read-only SQLite bridge](src/scan/opencode/sqlite.c) lives with OpenCode. |
+| [`src/analysis/`](src/analysis/) | Read runs, shell retries, repeat detection, pricing and waste estimates. |
+| [`src/reports/`](src/reports/) | Rankings, timelines, simulations, diagnostics, comparisons and recommendations. |
+| [`extensions/`](extensions/) | Optional Pi Codemode telemetry. |
+| [`scripts/`](scripts/) | CLI and extension checks, integration tests and release publishing. |
 
 ## Build and test
 
