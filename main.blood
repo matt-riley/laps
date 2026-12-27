@@ -312,7 +312,7 @@ priv fn run_cli(args: Vec<str>) -> u8
     let source = source_name(opts.source)
     let empty_db = oc && h.files > 0 && h.skipped == 0 && h.filtered == 0 && opts.command != "explain"
     if h.sessions.is_empty() && !empty_db {
-        if oc && h.skipped > 0 { fail Usage { message: "Cannot read an OpenCode SQLite database. Check --root and the schema" } }
+        if oc && h.skipped > 0 { fail Usage { message: "Cannot read an OpenCode SQLite database. Check --root, the schema and any WAL sidecars" } }
         if h.skipped > 0 { fail Usage { message: "No matching sessions. ${h.skipped} paths unreadable or missing a $source header" } }
         fail Usage { message: "No matching $source sessions. Check --root and filters" }
     }
