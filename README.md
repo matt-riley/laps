@@ -2,8 +2,8 @@
 
 Explore tool use in Pi, Codex, Claude Code, Antigravity, OpenCode and
 GitHub Copilot CLI on your machine. Find repeated file reads,
-shell retries and unchanged command results. Estimate the time and token
-cost of repeats, get recommendations for recurring problems and replay
+shell retries and unchanged command results. Estimate repeated tool time and
+input cost by model, get recommendations for recurring problems and replay
 read-only thresholds against the same history.
 Written in Blood with a small C binding to the system SQLite library.
 
@@ -78,9 +78,10 @@ and nested calls without individual results contribute no estimate.
   overlap. Neither tells you how long a person waited.
 - **Output tokens** approximate the size of repeated text. Laps divides UTF-8
   bytes by `--bytes-per-token` (default 4) and rounds up once per aggregate.
-  **Scenario USD** assumes the output was sent once at `--usd-per-million`
-  (default 1, an illustrative input rate). Tools can filter output. Generation,
-  context replay, caching and subscription pricing are outside this scenario.
+  **Estimated input cost** is the price of sending that text once at the
+  requesting model's uncached input rate. Pricing is automatic and offline.
+  Tools can filter output. Generation, context replay, caching, service-tier
+  adjustments and subscription pricing are outside this estimate.
 - **Pi usage** is separate. For a Pi response requesting just one repeated
   call, Laps reports the whole response's logged token usage, including cache
   reads, and any logged USD cost. That includes the surrounding context.
@@ -92,8 +93,40 @@ or `tokens` to rank sessions by repeats, recorded runtime or repeated bytes.
 `--top` limits examples only. Each example gives the first matching pair of
 lines or rows for use with `explain`. JSON includes `totals`, per-source
 coverage and estimates in `sources`, `top` sessions and a `partial` flag.
-The report keeps commands, arguments and result text private. Project labels
-and session IDs can still be sensitive.
+The report keeps commands, arguments and result text private. Project labels,
+model IDs and session IDs can still be sensitive.
+
+#### How model pricing works
+
+Laps associates a repeat with its own request, so switching models during a
+session can change the price. It reads the Codex turn context, Claude Code
+and Pi assistant messages, OpenCode message metadata, Copilot tool or
+assistant events, and explicit Antigravity planner model fields.
+
+1. **Logged rate** (`pi-log`). When Pi supplies both a positive input cost
+   and an uncached input count, Laps divides them to recover that response's
+   unit price. This also works for a shared response. Its total cost stays
+   out of the single-tool usage figures.
+2. **Published rate** (`catalog` or `catalog-long`). The offline
+   [rate table](pricing.blood) uses exact model IDs and standard USD prices
+   checked on 26 December 2026 against [OpenAI](https://developers.openai.com/api/docs/pricing.md),
+   [Codex model pages](https://developers.openai.com/api/docs/models/gpt-5.3-codex),
+   [Anthropic](https://platform.claude.com/docs/en/about-claude/pricing)
+   and [Google](https://ai.google.dev/gemini-api/docs/pricing).
+   When input counts are available, Laps applies the listed long-context
+   threshold. Codex uses the latest request input count in that turn.
+   Missing sizes use the base rate. Prices are a snapshot and may differ
+   from historical or negotiated rates.
+3. **Unpriced**. Without either source of pricing, Laps keeps the call,
+   timing and text size, and excludes the bytes from the cost. For a fixed
+   scenario, `--usd-per-million N` overrides all rates, including unknowns.
+
+JSON exposes `pricing`, `catalog_date` and a nullable `usd_per_million`
+for the override. Each estimate has `rates`, `priced_repeats`,
+`unpriced_bytes` and `scenario_usd`. A null cost means no priced results.
+For cost, each model, rate and basis combination rounds its own token count
+up once. Totals for sessions, sources and the combined report can differ
+slightly through independent rounding.
 
 ### Recommendations
 
@@ -165,7 +198,8 @@ specific diagnostics or repeated results. The evidence level (`direct` or
 For successful unchanged shell results and identical read sequences,
 `impact` uses the waste estimator above on matching repeats only. It excludes
 initial reads, same-record repeats and detected truncated previews. The
-default scenario uses 4 bytes/token and USD 1 per million input tokens.
+estimate uses 4 bytes/token and the same automatic per-model input rates.
+Unpriced repeats still count toward measured output and time.
 Time coverage varies. Estimates cover the full filtered history and can
 include useful verification. When there are no measurable repeats, including
 for failures, Laps leaves the impact unknown.

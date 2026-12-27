@@ -61,6 +61,7 @@ priv struct Failure { index: u64, line: u64 }
 priv struct Seen { preview: bool, line: u64, content: str, index: u64, time_ms: i64 }
 
 priv struct Tracker {
+    quote: InputRate = InputRate {},
     measuring: bool = false, preview: bool = false, runtime_ms: i64 = -1, usage: PiUsage = PiUsage {},
     text_bytes: Option<u64> = .None, advising: bool = false,
     failures: FailureRun = FailureRun {}, start_ms: i64 = -1, requests: Set<str> = Set.new(),

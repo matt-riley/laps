@@ -9,6 +9,7 @@ priv struct CopilotStats {
 }
 
 priv struct CopilotCall {
+    quote: InputRate = InputRate {},
     start_ms: i64 = -1, check: Check = .Other, thread: u64, message: str = "", name: str = "", key: str = "",
 }
 
@@ -70,12 +71,13 @@ priv fn copilot_requests(mut state: CopilotState, obj: std.json.DocNode, data: s
     if !requests.is_array() || requests.len() == 0 { return }
     let thread = copilot_thread(mut state, obj, data, false)
     let message = field_text(data, "messageId")
+    let quote = if state.threads[thread].measuring { listed_rate(field_text(data, "model")) } else { InputRate {} }
     state.threads[thread].data.has_requests = true
     let it = requests.elems()
     while it.next(requests) is .Some(req) {
         let id = field_text(req, "toolCallId")
         if id.is_empty() || state.seen.contains(id) || state.pending.contains(id) { continue }
-        state.pending.insert(move id, CopilotCall { thread, message: message.clone() })
+        state.pending.insert(move id, CopilotCall { thread, quote: quote.clone(), message: message.clone() })
     }
 }
 
@@ -89,6 +91,9 @@ priv fn copilot_tool(mut p: Parser, obj: std.json.DocNode, data: std.json.DocNod
     let prior = p.copilot.pending.remove(id)
     let call = if prior is .Some(existing) { move existing }
         else { CopilotCall { thread: copilot_thread(mut p.copilot, obj, data, false) } }
+    if p.tracker.measuring && !field_text(data, "model").is_empty() {
+        call.quote = listed_rate(field_text(data, "model"))
+    }
     if start {
         if !field_text(obj, "agentId").is_empty() || !field_text(data, "parentToolCallId").is_empty() {
             call.thread = copilot_thread(mut p.copilot, obj, data, false)
@@ -116,7 +121,10 @@ priv fn copilot_tool(mut p: Parser, obj: std.json.DocNode, data: std.json.DocNod
     let .Some(ok) = status.as_bool() else { parser_gap(mut p); return }
     p.copilot.threads[i].line = p.tracker.line
     p.copilot.threads[i].time_ms = stamp_ms(obj)
-    if p.tracker.measuring { p.copilot.threads[i].runtime_ms = interval_ms(call.start_ms, stamp_ms(obj)) }
+    if p.tracker.measuring {
+        p.copilot.threads[i].runtime_ms = interval_ms(call.start_ms, stamp_ms(obj))
+        p.copilot.threads[i].quote = call.quote.clone()
+    }
     copilot_result(mut p.copilot.threads[i], call, data, ok)
 }
 

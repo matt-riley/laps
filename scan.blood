@@ -2,7 +2,7 @@ namespace laps
 
 priv struct Options {
     as_of_ms: i64 = 0,
-    sort: str = "calls", bytes_per_token: u64 = 4, usd_per_million: f64 = 1.0,
+    sort: str = "calls", bytes_per_token: u64 = 4, usd_per_million: f64 = -1.0,
     source: str = "pi", top_level: bool = false,
     command: str = "analyse", prefix: str = "", project: str = "",
     roots: Vec<str> = [], archive: bool = false, json: bool = false,

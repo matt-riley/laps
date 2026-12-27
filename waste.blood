@@ -75,7 +75,7 @@ priv fn codex_runtime(event: std.json.DocNode, item: std.json.DocNode) -> i64 {
 
 @derive(std.Json)
 priv struct Duplicate {
-    index: u64, previous_line: u64, line: u64, read: bool, github: bool,
+    quote: InputRate, index: u64, previous_line: u64, line: u64, read: bool, github: bool,
     preview: bool, bytes: u64, runtime_ms: i64, adjacent_ms: i64, usage: PiUsage,
 }
 
@@ -87,7 +87,7 @@ priv fn duplicate(mut t: Tracker, read: bool, github: bool, previous: u64, index
     if size > 0 && t.data.duplicates[size - 1].index == t.data.calls { return }
     let gap = interval_ms(time_ms, t.time_ms)
     t.data.duplicates.push(Duplicate {
-        index: t.data.calls, previous_line: previous, line: t.line, read, github,
+        quote: t.quote.clone(), index: t.data.calls, previous_line: previous, line: t.line, read, github,
         preview: t.preview || previous_preview, bytes, runtime_ms: t.runtime_ms, usage: t.usage,
         adjacent_ms: if t.data.calls == index + 1 && gap <= 60000 { gap } else { -1i64 },
     })
@@ -96,13 +96,15 @@ priv fn duplicate(mut t: Tracker, read: bool, github: bool, previous: u64, index
 @derive(std.Json)
 priv struct Estimate {
     repeats: u64 = 0, reads: u64 = 0, shell: u64 = 0, github: u64 = 0,
-    bytes: u64 = 0, estimated_tokens: u64 = 0, scenario_usd: f64 = 0.0,
+    bytes: u64 = 0, estimated_tokens: u64 = 0, scenario_usd: Option<f64> = .None,
+    priced_repeats: u64 = 0, unpriced_bytes: u64 = 0, rates: Vec<RateRow> = [],
     timed: u64 = 0, runtime_ms: u64 = 0, adjacent: u64 = 0, adjacent_ms: u64 = 0,
     pi_responses: u64 = 0, pi_tokens: u64 = 0, pi_cached: u64 = 0,
     pi_priced: u64 = 0, pi_logged_usd: f64 = 0.0,
 }
 
-priv fn tally_duplicate(mut total: Estimate, d: Duplicate) {
+priv fn tally_duplicate(mut total: Estimate, d: Duplicate, quote: InputRate) {
+    add_rate(mut total, quote, d.bytes)
     total.repeats += 1
     if d.read { total.reads += 1 } else { total.shell += 1 }
     if d.github { total.github += 1 }
@@ -120,13 +122,6 @@ priv fn tally_duplicate(mut total: Estimate, d: Duplicate) {
     }
 }
 
-priv fn price(mut total: Estimate, opts: Options) {
-    let n = opts.bytes_per_token
-    total.estimated_tokens = total.bytes / n
-    if total.bytes % n != 0 { total.estimated_tokens += 1 }
-    total.scenario_usd = total.estimated_tokens.to_f64() * opts.usd_per_million / 1000000.0
-}
-
 @derive(std.Json)
 priv struct WasteSource {
     coverage: Coverage, previews_excluded: u64 = 0, sessions_with_repeats: u64 = 0, repeat_failures_excluded: u64,
@@ -141,7 +136,7 @@ priv struct WasteHit {
 
 @derive(std.Json)
 priv struct WasteReport {
-    source: str, sort: str, previews_excluded: u64 = 0, partial: bool = false, bytes_per_token: u64, usd_per_million: f64,
+    source: str, sort: str, previews_excluded: u64 = 0, partial: bool = false, bytes_per_token: u64, usd_per_million: Option<f64> = .None, pricing: str = "model", catalog_date: str = PRICE_DATE,
     scope: str = "Identical successful repeats. Output pricing is a scenario. Times overlap. Pi response usage is separate. Cash savings unknown.",
     sessions: u64 = 0, calls: u64 = 0, sessions_with_repeats: u64 = 0,
     repeat_failures_excluded: u64 = 0, totals: Estimate = Estimate {},
@@ -168,9 +163,12 @@ priv fn measure(mut report: WasteReport, h: History, opts: Options) {
                 if estimate.repeats == 0 { first += 1 }
                 continue
             }
-            tally_duplicate(mut estimate, d)
-            tally_duplicate(mut group.estimate, d)
-            tally_duplicate(mut report.totals, d)
+            let quote = if opts.usd_per_million >= 0.0 {
+                InputRate { model: "all", basis: "override", usd_per_million: opts.usd_per_million }
+            } else { d.quote.clone() }
+            tally_duplicate(mut estimate, d, quote)
+            tally_duplicate(mut group.estimate, d, quote)
+            tally_duplicate(mut report.totals, d, quote)
         }
         if estimate.repeats == 0 { continue }
         group.sessions_with_repeats += 1

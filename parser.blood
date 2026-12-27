@@ -21,7 +21,7 @@ priv fn label(value: str) -> str {
     out
 }
 
-priv struct Pending { usage: PiUsage = PiUsage {}, check: Check = .Other, name: str, key: str, request: str = "", background: bool = false }
+priv struct Pending { quote: InputRate = InputRate {}, usage: PiUsage = PiUsage {}, check: Check = .Other, name: str, key: str, request: str = "", background: bool = false }
 priv struct Parser {
     oc_seen: Set<str> = Set.new(),
     copilot: CopilotState = CopilotState {},
@@ -42,6 +42,7 @@ priv fn parser_gap(mut p: Parser) {
     if p.copilot.active { copilot_reset(mut p.copilot, "gap") }
     if p.agy.active { agy_flush(mut p) }
     if p.codex {
+        p.state.model = ""
         boundary(mut p.state.direct, "gap")
         p.pending.clear()
     }

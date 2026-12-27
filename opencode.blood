@@ -176,3 +176,19 @@ priv fn oc_inline(mut p: Parser, data: std.json.DocNode, message: str) {
     let it = content.elems()
     while it.next(content) is .Some(part) { oc_part(mut p, part, message) }
 }
+
+priv fn oc_rate(message: std.json.DocNode) -> InputRate {
+    let model = field_text(message, "modelID")
+    if model.is_empty() && message.get("model") is .Some(info) {
+        model = info.as_str() ?? field_text(info, "modelID")
+        if model.is_empty() { model = field_text(info, "id") }
+    }
+    let input = 0u64
+    if message.get("tokens") is .Some(tokens) {
+        input = usage_count(tokens, "input")
+        if tokens.get("cache") is .Some(cache) {
+            input += usage_count(cache, "read") + usage_count(cache, "write")
+        }
+    }
+    listed_rate(model, input)
+}

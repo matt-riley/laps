@@ -31,7 +31,7 @@ test "waste counts a read shell overlap once and prices only repeated text" {
     let m = report.totals
     assert m.repeats == 2 && m.reads == 2 && m.shell == 0 && m.bytes == 10
     assert m.timed == 1 && m.runtime_ms == 20 && m.adjacent == 1 && m.adjacent_ms == 60000
-    assert m.estimated_tokens == 3 && m.scenario_usd == 0.0000075
+    assert m.estimated_tokens == 3 && (m.scenario_usd ?? -1.0) == 0.0000075
     assert report.top[0].previous_line == 1 && report.top[0].line == 3
     assert !print_waste(report, true).contains("secret") && !print_waste(report, false).contains("hello")
 }
@@ -86,7 +86,7 @@ test "waste keeps Pi usage separate and excludes shared model responses and opaq
 {"type":"message","message":{"role":"toolResult","toolName":"read","toolCallId":"c","content":[{"type":"text","text":"abc"}]}}
 {"type":"message","message":{"role":"toolResult","toolName":"codemode"}}
 """)?
-        let opts = Options { roots: ["/test.jsonl"], command: "waste" }
+        let opts = Options { roots: ["/test.jsonl"], command: "waste", usd_per_million: 1.0 }
         let report = waste_report(opts)
         let h = scan(opts)
         measure(mut report, h, opts)
@@ -94,7 +94,7 @@ test "waste keeps Pi usage separate and excludes shared model responses and opaq
         assert report.totals.bytes == 6 && report.totals.repeats == 2
         assert report.totals.pi_responses == 1 && report.totals.pi_priced == 1
         assert report.totals.pi_tokens == 110 && report.totals.pi_cached == 100
-        assert report.totals.pi_logged_usd == 0.25 && report.totals.scenario_usd == 0.000002
+        assert report.totals.pi_logged_usd == 0.25 && (report.totals.scenario_usd ?? -1.0) == 0.000002
         assert !print_waste(report, true).contains("hidden")
         opts.command = "analyse"
         assert scan(opts).sessions[0].duplicates.is_empty()

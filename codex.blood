@@ -8,6 +8,7 @@ priv struct CodexStats {
 }
 
 priv struct CodexState {
+    price_turn: str = "", model: str = "", input: u64 = 0,
     items: Set<str> = Set.new(), cwd: str = "",
     fork: bool = false, start: i64 = -1, turn: str = "", replay: bool = false,
     direct: Tracker = Tracker {},
@@ -118,10 +119,29 @@ priv fn codex_record(mut p: Parser, obj: std.json.DocNode) {
         return
     }
     if !p.header || kind.is_empty() { parser_gap(mut p); return }
+    if kind == "turn_context" && p.tracker.measuring {
+        p.state.model = ""
+        p.state.price_turn = ""
+        p.state.input = 0
+        if obj.get("payload") is .Some(ctx) {
+            p.state.price_turn = field_text(ctx, "turn_id")
+            p.state.model = field_text(ctx, "model")
+        }
+        return
+    }
     if kind == "compacted" { codex_boundary(mut p, "compaction"); return }
     if kind != "event_msg" && kind != "response_item" { return }
     let .Some(event) = obj.get("payload") else { parser_gap(mut p); return }
     let typ = field_text(event, "type")
+    if p.tracker.measuring && kind == "event_msg" {
+        if typ == "task_started" || typ == "turn_aborted" || typ == "thread_rolled_back" {
+            p.state.model = ""
+            p.state.input = 0
+        }
+        if typ == "token_count" && event.get("info") is .Some(info) && info.get("last_token_usage") is .Some(last) {
+            p.state.input = usage_count(last, "input_tokens")
+        }
+    }
     // A fork can replay parent events with the new thread id and fresh
     // envelope timestamps. The recorded turn start retains its original time.
     if typ == "task_started" && kind == "event_msg" && p.state.fork {
@@ -160,7 +180,11 @@ priv fn codex_record(mut p: Parser, obj: std.json.DocNode) {
         return
     }
     p.tracker.time_ms = stamp_ms(obj)
-    if p.tracker.measuring { p.tracker.runtime_ms = codex_runtime(event, item) }
+    if p.tracker.measuring {
+        p.tracker.runtime_ms = codex_runtime(event, item)
+        let same_turn = turn.is_empty() || p.state.price_turn.is_empty() || turn == p.state.price_turn
+        p.tracker.quote = if same_turn { listed_rate(p.state.model, p.state.input) } else { InputRate {} }
+    }
     codex_tool(mut p.tracker, item, tool)
 }
 

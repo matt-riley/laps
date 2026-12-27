@@ -72,7 +72,7 @@ CREATE TABLE session_part (message_id TEXT, session_id TEXT, ordinal INTEGER, da
 INSERT INTO session VALUES ('classic',NULL,'/tmp/project',1767225600000,NULL);
 INSERT INTO session_v2 VALUES ('modern','classic','/tmp/project',1767225600001,NULL);
 INSERT INTO session_v2 VALUES ('archived',NULL,'/tmp/project',1767225600002,1767225601234);
-INSERT INTO message VALUES ('one','classic',1,'{"role":"assistant"}');
+INSERT INTO message VALUES ('one','classic',1,'{"role":"assistant","modelID":"gpt-5.3-codex"}');
 INSERT INTO session_message VALUES ('two','modern','assistant',1,'{"content":[]}');
 """)
 for i in [2, 1]:
@@ -102,7 +102,7 @@ cat > "$COPILOT_HOME/session-state/demo/events.jsonl" <<'JSONL'
 {"type":"tool.execution_complete","data":{"toolCallId":"a","success":true,"result":{"content":"private"}}}
 {"type":"tool.execution_start","agentId":"secret","data":{"toolCallId":"b","toolName":"bash","arguments":{"command":"hidden"}}}
 {"type":"tool.execution_complete","agentId":"secret","data":{"toolCallId":"b","success":true,"shellExecution":{"exitCode":1}}}
-{"type":"tool.execution_start","data":{"toolCallId":"c","toolName":"view","arguments":{"path":"hidden"}}}
+{"type":"tool.execution_start","data":{"toolCallId":"c","model":"gpt-5.4","toolName":"view","arguments":{"path":"hidden"}}}
 {"type":"tool.execution_complete","data":{"toolCallId":"c","success":true,"result":{"content":"private"}}}
 JSONL
 "$exe" analyse --source copilot --json | jq -e '.source == "copilot" and .totals.calls == 3 and .totals.copilot.nonzero == 1 and .totals.subagents == 1'
@@ -117,6 +117,8 @@ HOME="$fixture" "$exe" recommend --source all --with-archive --repeat-limit 2 --
   .recommendations[0].sessions == 4 and .recommendations[0].count == 8 and
   .recommendations[0].repeat_calls == 4 and .recent_days == 30 and
   .recommendations[0].impact.repeats == 4 and .recommendations[0].impact.estimated_tokens > 0 and
+  .recommendations[0].impact.priced_repeats == 2 and .recommendations[0].impact.unpriced_bytes == 13 and
+  .recommendations[0].impact.scenario_usd == 0.0000085 and
   (.recommendations[0] | [.owner, .action, .decision, .reason, .verification] | all(type == "string" and length > 0)) and
   (tostring | test("private|secret|hidden") | not)'
 "$exe" recommend --source opencode --top-level --repeat-limit 2 --json | jq -e '
@@ -128,11 +130,18 @@ HOME="$fixture" "$exe" waste --source all --with-archive --sort tokens --top 2 -
   .sessions_with_repeats == 4 and .totals.repeats == 4 and .totals.reads == 4 and
   .totals.bytes == 27 and .totals.estimated_tokens == 7 and .totals.timed == 0 and
   .repeat_failures_excluded == 1 and (.top | length) == 2 and
+  .totals.priced_repeats == 2 and .totals.unpriced_bytes == 13 and
+  .totals.scenario_usd == 0.0000085 and
   (tostring | test("private|secret|hidden") | not)'
 "$exe" waste --source codex --with-archive --bytes-per-token 2 --usd-per-million 2.5 --json | jq -e '
   .totals.estimated_tokens == 3 and .totals.scenario_usd == 0.0000075 and
   .top[0].previous_line == 2 and .top[0].line == 3'
 "$exe" waste --source claude --json | jq -e '.totals.repeats == 0 and .top == []'
+
+"$exe" waste --source codex --with-archive --json | jq -e '
+  .totals.scenario_usd == null and .totals.priced_repeats == 0 and .totals.unpriced_bytes == 6'
+"$exe" waste --source codex --with-archive --usd-per-million 0 --json | jq -e '
+  .pricing == "override" and .totals.scenario_usd == 0 and .totals.priced_repeats == 1'
 
 mkdir -p "$COPILOT_HOME/session-state/missing"
 cat > "$COPILOT_HOME/session-state/missing/events.jsonl" <<'JSONL'
@@ -158,3 +167,34 @@ status=0
 "$exe" waste --source copilot --json > "$fixture/partial.json" || status=$?
 test "$status" = 1
 jq -e '.partial and .sources[0].coverage.invalid == 1 and .totals.repeats == 1' "$fixture/partial.json"
+
+cat > "$fixture/priced.jsonl" <<'JSONL'
+{"type":"session_meta","payload":{"id":"priced","cwd":"/tmp/example"}}
+{"type":"turn_context","payload":{"model":"gpt-5.4"}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","command":["echo","demo"],"cwd":"/tmp","exit_code":0,"aggregated_output":"abcd"}}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","command":["echo","demo"],"cwd":"/tmp","exit_code":0,"aggregated_output":"abcd"}}}
+{"type":"turn_context","payload":{"model":"gpt-6.3-astra"}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","command":["echo","demo"],"cwd":"/tmp","exit_code":0,"aggregated_output":"abcd"}}}
+{"type":"turn_context","payload":{"model":"unlisted-private-model"}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","command":["echo","demo"],"cwd":"/tmp","exit_code":0,"aggregated_output":"abcd"}}}
+JSONL
+"$exe" waste --source codex --root "$fixture/priced.jsonl" --json | jq -e '
+  .totals.repeats == 3 and .totals.estimated_tokens == 3 and
+  .pricing == "model" and .usd_per_million == null and
+  .totals.priced_repeats == 2 and .totals.unpriced_bytes == 4 and
+  .totals.scenario_usd == 0.0000105 and
+  (.totals.rates | length) == 2 and
+  (tostring | test("unlisted-private-model|abcd") | not)'
+
+cat > "$fixture/claude/projects/example/priced.jsonl" <<'JSONL'
+{"type":"assistant","sessionId":"priced","cwd":"/tmp/example","message":{"id":"one","model":"claude-opus-4-6","content":[{"type":"tool_use","id":"a","name":"Read","input":{"file_path":"hidden"}}]}}
+{"type":"user","sessionId":"priced","message":{"content":[{"type":"tool_result","tool_use_id":"a","content":"text"}]}}
+{"type":"assistant","sessionId":"priced","cwd":"/tmp/example","message":{"id":"two","model":"claude-sonnet-4-6","content":[{"type":"tool_use","id":"b","name":"Read","input":{"file_path":"hidden"}}]}}
+{"type":"user","sessionId":"priced","message":{"content":[{"type":"tool_result","tool_use_id":"b","content":"text"}]}}
+JSONL
+"$exe" waste --source claude --json | jq -e '
+  .totals.repeats == 1 and .totals.rates[0].model == "claude-sonnet-4-6" and .totals.scenario_usd == 0.000003'
+sed 's/"type":"PLANNER_RESPONSE"/"type":"PLANNER_RESPONSE","model":"gemini-4-carbon"/' "$agy/transcript.jsonl" > "$agy/transcript_full.jsonl"
+HOME="$fixture" "$exe" waste --source agy --json | jq -e '
+  .totals.repeats == 1 and .totals.rates[0].model == "gemini-4-carbon" and .totals.scenario_usd == 0.000008'
+"$exe" waste --source codex --root "$fixture/priced.jsonl" | grep -F 'USD 0.000010500 for 2/3 repeats'

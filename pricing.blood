@@ -1,0 +1,154 @@
+namespace laps
+
+// Standard uncached text input per million tokens in USD. Sources and
+// assumptions live in README.md. Use only exact identifiers here.
+priv const PRICE_DATE: str = "2026-12-26"
+
+@derive(std.Json)
+priv struct InputRate {
+    model: str = "", basis: str = "", usd_per_million: f64 = -1.0,
+}
+
+priv fn usage_count(node: std.json.DocNode, key: str) -> u64 {
+    let .Some(value) = node.get(key) else { return 0 }
+    let n = value.as_u64() ?? 0u64
+    if n > 1000000000 { return 0 }
+    n
+}
+
+priv fn listed_rate(model: str, input: u64 = 0) -> InputRate {
+    if model == "gemini-3.1-pro-preview" || model == "gemini-3.1-pro-preview-customtools" {
+        let long = input > 200000
+        return InputRate { model: model.clone(), basis: if long { "catalog-long" } else { "catalog" },
+            usd_per_million: if long { 4.0 } else { 2.0 } }
+    }
+    if model == "claude-haiku-5-5" {
+        let long = input > 100000
+        return InputRate { model: model.clone(), basis: if long { "catalog-long" } else { "catalog" },
+            usd_per_million: if long { 0.5 } else { 0.1 } }
+    }
+    let base: f64 = match model {
+        "gpt-6.3-astra" | "gpt-6.2-astra" => 8.0,
+        "gpt-6-astra" => 10.0,
+        "gpt-6.2-sol" | "gpt-6.1-sol" | "gpt-6-sol" | "gpt-5.6-terra" => 2.0,
+        "gpt-6.1-terra" => 1.0,
+        "gpt-6-luna" => 0.1,
+        "gpt-5.6-luna" => 0.2,
+        "gpt-5.6-sol" | "gpt-5.5" => 5.0,
+        "gpt-5.5-pro" => 30.0,
+        "gpt-5.4" => 2.5,
+        "gpt-5.4-pro" => 15.0,
+        _ => 0.0,
+    }
+    if base > 0.0 {
+        let long = input > 272000
+        return InputRate {
+            model: model.clone(), basis: if long { "catalog-long" } else { "catalog" },
+            usd_per_million: if long { base * 2.0 } else { base },
+        }
+    }
+    let flat: f64 = match model {
+        "gpt-5.4-mini" => 0.75,
+        "gpt-5.4-nano" => 0.2,
+        "gpt-5.2" | "gpt-5.3-codex" | "gpt-5.2-codex" => 1.75,
+        "gpt-5.2-pro" => 21.0,
+        "gpt-5.1" | "gpt-5.1-codex" | "gpt-5.1-codex-max" | "gpt-5-codex" => 1.25,
+        "gpt-5-mini" | "gpt-5.1-codex-mini" => 0.25,
+        "gpt-4.1" => 2.0,
+        "gpt-4.1-mini" => 0.4,
+        "gpt-4o" => 2.5,
+        "gpt-4o-mini" => 0.15,
+        "gemini-4-carbon" => 4.0,
+        "gemini-4-neon" => 3.0,
+        "claude-opus-5-6" | "claude-opus-5-5" => 4.0,
+        "claude-sonnet-5-6" | "claude-sonnet-5-5" | "claude-sonnet-5" => 2.0,
+        "claude-opus-5" | "claude-opus-4-8" | "claude-opus-4-7" | "claude-opus-4-6"
+            | "claude-opus-4-5" | "claude-opus-4-5-20251101" => 5.0,
+        "claude-sonnet-4-6" | "claude-sonnet-4-5" | "claude-sonnet-4-5-20250929"
+            | "claude-sonnet-4-20250514" | "claude-sonnet-4" => 3.0,
+        "claude-haiku-4-5" | "claude-haiku-4-5-20251001" => 1.0,
+        "claude-opus-4-1" | "claude-opus-4-1-20250805" | "claude-opus-4-20250514" => 15.0,
+        _ => return InputRate {},
+    }
+    InputRate { model: model.clone(), basis: "catalog", usd_per_million: flat }
+}
+
+// A Pi response can request multiple tools. Its unit rate applies to each
+// result but its entire context cost cannot be attributed to any one call.
+priv fn pi_rate(m: std.json.DocNode) -> InputRate {
+    let model = field_text(m, "model")
+    let .Some(u) = m.get("usage") else { return listed_rate(model) }
+    let n = usage_count(u, "input")
+    if n > 0 && u.get("cost") is .Some(cost) && cost.get("input") is .Some(part) && part.as_f64() is .Some(usd) {
+        let rate = usd * 1000000.0 / n.to_f64()
+        if rate > 0.0 && rate <= 1000000.0 {
+            // Group analytically identical rates despite floating point noise.
+            let rounded = (rate * 1000000.0 + 0.5).to_u64().to_f64() / 1000000.0
+            if rounded > 0.0 {
+                return InputRate { model: rate_label(model), basis: "pi-log", usd_per_million: rounded }
+            }
+        }
+    }
+    listed_rate(model, n + usage_count(u, "cacheRead") + usage_count(u, "cacheWrite"))
+}
+
+priv fn rate_label(model: str) -> str {
+    if model.is_empty() || model.len() > 80 { return "Pi" }
+    for i in 0..model.len() {
+        let c = model.byte(i)
+        if (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57)
+            || c == 45 || c == 46 || c == 95 { continue }
+        return "Pi"
+    }
+    model.clone()
+}
+
+@derive(std.Json)
+priv struct RateRow {
+    model: str, basis: str, usd_per_million: f64, repeats: u64 = 0,
+    bytes: u64 = 0, estimated_tokens: u64 = 0, usd: f64 = 0.0,
+}
+
+priv fn add_rate(mut total: Estimate, quote: InputRate, bytes: u64) {
+    if quote.usd_per_million < 0.0 {
+        total.unpriced_bytes += bytes
+        return
+    }
+    total.priced_repeats += 1
+    for i in 0..total.rates.len() {
+        if total.rates[i].model == quote.model && total.rates[i].basis == quote.basis &&
+            total.rates[i].usd_per_million == quote.usd_per_million {
+            total.rates[i].repeats += 1
+            total.rates[i].bytes += bytes
+            return
+        }
+    }
+    total.rates.push(RateRow {
+        model: quote.model.clone(), basis: quote.basis.clone(), usd_per_million: quote.usd_per_million,
+        repeats: 1, bytes,
+    })
+}
+
+priv fn token_equivalents(bytes: u64, n: u64) -> u64 {
+    let count = bytes / n
+    if bytes % n != 0 { count += 1 }
+    count
+}
+
+priv fn price(mut total: Estimate, opts: Options) {
+    total.estimated_tokens = token_equivalents(total.bytes, opts.bytes_per_token)
+    if total.priced_repeats == 0 { return }
+    let weighted: f64 = 0.0
+    for row in mut total.rates {
+        let tokens = token_equivalents(row.bytes, opts.bytes_per_token)
+        let cost = tokens.to_f64() * row.usd_per_million
+        row.estimated_tokens = tokens
+        row.usd = cost / 1000000.0
+        weighted += cost
+    }
+    total.rates.sort_by { a, b =>
+        if a.usd != b.usd { b.usd.cmp(a.usd) }
+        else { a.model.cmp(b.model) }
+    }
+    total.scenario_usd = .Some(weighted / 1000000.0)
+}

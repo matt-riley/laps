@@ -1,13 +1,25 @@
 namespace laps
 
 priv fn waste_report(opts: Options) -> WasteReport {
-    WasteReport { sort: opts.sort.clone(), source: opts.source.clone(), bytes_per_token: opts.bytes_per_token, usd_per_million: opts.usd_per_million }
+    let r = WasteReport { sort: opts.sort.clone(), source: opts.source.clone(), bytes_per_token: opts.bytes_per_token }
+    if opts.usd_per_million >= 0.0 {
+        r.pricing = "override"
+        r.usd_per_million = .Some(opts.usd_per_million)
+    }
+    move r
 }
 
 priv fn money(usd: f64) -> str {
     let out = "USD "
-    std.text.push_f64(mut out, usd, 6)
+    if usd > 0.0 && usd < 0.0000000005 { return "< USD 0.000000001" }
+    if usd > 0.0 && usd < 0.001 { std.text.push_f64(mut out, usd, 9) }
+    else { std.text.push_f64(mut out, usd, 6) }
     move out
+}
+
+priv fn append_subtotal(mut out: str, e: Estimate) {
+    if e.scenario_usd is .Some(cost) { out.push("  ·  ${money(cost)}") }
+    if e.priced_repeats < e.repeats { out.push("  ·  ${e.repeats - e.priced_repeats} unpriced") }
 }
 
 priv fn elapsed(ms: u64) -> str {
@@ -22,9 +34,9 @@ priv fn elapsed(ms: u64) -> str {
 priv fn print_waste(r: WasteReport, json: bool) -> str {
     if json { return "${std.json.encode(r)}\n" }
     let t = r.totals
-    let out = "laps  /  potential waste  ·  ${r.sessions} sessions  ·  ${r.calls} completed calls\n"
+    let out = "laps  /  potential waste  ·  ${plural(r.sessions, "session")}  ·  ${r.calls} completed calls\n"
     if r.partial { out.push("Partial scan. See skipped inputs and invalid records below.\n") }
-    out.push("\n${t.repeats} successful repeats with identical output in ${plural(r.sessions_with_repeats, "session")}\n")
+    out.push("\n${plural(t.repeats, "successful repeat")} with identical output in ${plural(r.sessions_with_repeats, "session")}\n")
     out.push("${t.reads} reads  ·  ${t.shell} other shell calls  ·  ${t.github} GitHub checks included\n")
     out.push("${r.repeat_failures_excluded} repeat failures and ${r.previews_excluded} matching truncated previews excluded\n")
     if t.repeats > 0 {
@@ -35,8 +47,21 @@ priv fn print_waste(r: WasteReport, json: bool) -> str {
             out.push("Adjacent repeat gaps  ${elapsed(t.adjacent_ms)} across ${t.adjacent} gaps up to 60s, including waits. Do not add to tool time.\n")
         }
         out.push("Repeated output  ${t.bytes} bytes  ·  ~${t.estimated_tokens} token equivalents at ${r.bytes_per_token} bytes/token\n")
-        out.push("If sent once as input  ${money(t.scenario_usd)} at ${money(r.usd_per_million)}/million tokens\n")
-        out.push("Wrappers may filter output. The scenario excludes generation, context replay and caching.\n")
+        if t.scenario_usd is .Some(cost) {
+            if r.usd_per_million is .Some(rate) {
+                out.push("If sent once as input  ${money(cost)} at ${money(rate)}/million tokens (override)\n")
+            } else {
+                out.push("If sent once as input  ${money(cost)} for ${t.priced_repeats}/${t.repeats} repeats with known rates\n")
+                out.push("Input rates  ·  USD per million tokens  ·  standard API catalog ${r.catalog_date}\n")
+                for row in t.rates {
+                    out.push("  ${row.model}  ·  ${row.basis}  ·  ${money(row.usd_per_million)}/M  ·  ${row.repeats}×  ·  ~${row.estimated_tokens} tokens  ·  ${money(row.usd)}\n")
+                }
+            }
+        }
+        if t.unpriced_bytes > 0 {
+            out.push("Unpriced  ${plural(t.repeats - t.priced_repeats, "repeat")} (missing model or rate)  ·  ${t.unpriced_bytes} bytes\n")
+        }
+        out.push("Wrappers may filter output. This excludes generation, context replay, caching and plan discounts.\n")
         if t.pi_responses > 0 {
             out.push("\nSeparately, ${t.pi_responses} Pi responses requesting one repeated tool call each logged ${t.pi_tokens} tokens including ${t.pi_cached} cached reads.\n")
             if t.pi_priced > 0 {
@@ -45,7 +70,7 @@ priv fn print_waste(r: WasteReport, json: bool) -> str {
         }
     } else if r.calls == 0 { out.push("No completed calls to assess.\n") }
     else { out.push("No comparable successful repeats matched. Missing output is excluded.\n") }
-    out.push("\nBy source  ·  repeats, recorded tool time, output token equivalents\n")
+    out.push("\nBy source  ·  repeats, recorded tool time, output token equivalents, estimated input cost\n")
     for group in r.sources {
         let c = group.coverage
         let e = group.estimate
@@ -54,6 +79,7 @@ priv fn print_waste(r: WasteReport, json: bool) -> str {
         else if e.repeats > 0 {
             let timing = if e.timed == 0 { "unknown" } else { elapsed(e.runtime_ms) }
             out.push("  ·  $timing (${e.timed} timed)  ·  ~${e.estimated_tokens} tokens")
+            append_subtotal(mut out, e)
         }
         if c.skipped > 0 || c.invalid > 0 { out.push("  ·  ${c.skipped} skipped  ·  ${c.invalid} invalid") }
         out.push("\n")
@@ -64,6 +90,7 @@ priv fn print_waste(r: WasteReport, json: bool) -> str {
             let unit = if hit.source == "opencode" { "rows" } else { "lines" }
             let e = hit.estimate
             out.push("  ${e.repeats}×  ${hit.source}  ${hit.project}  ${hit.id}  ·  $unit ${hit.previous_line} → ${hit.line}  ·  ~${e.estimated_tokens} tokens")
+            append_subtotal(mut out, e)
             if e.timed > 0 { out.push("  ·  ${elapsed(e.runtime_ms)}") }
             out.push("\n")
         }

@@ -27,13 +27,13 @@ laps   •   local Pi, Codex, Claude Code, Antigravity, OpenCode and GitHub Copi
   --json            Machine-readable output. Explain includes all events.
   --top N           Rows per ranking (default 5).
   --bytes-per-token N   Waste estimate, UTF-8 bytes per token (default 4).
-  --usd-per-million N   Waste scenario, USD per million input tokens (default 1).
+  --usd-per-million N   Override model pricing with a fixed USD rate per million input tokens.
   --read-limit LIST Test positive thresholds, one alert per read-only run.
   --repeat-limit N  Consecutive reads for simulate or recommend (default 3).
   -h, --help        Show help.
 
 No logged prompts, commands, paths or result text are printed. Session IDs,
-project labels, tool names and record numbers can still be sensitive.
+project labels, model IDs, tool names and record numbers can still be sensitive.
 """
 
 priv struct Usage { message: str }

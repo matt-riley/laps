@@ -48,7 +48,7 @@ SELECT m.id,m.type,CASE WHEN m.type='assistant' THEN m.data END,NULL
 FROM session_message m WHERE m.session_id=?1 ORDER BY m.seq
 """
 priv const OC_SPLIT: str = """
-SELECT m.id,m.type,CASE WHEN p.ordinal IS NULL AND m.type='assistant' THEN m.data END,p.data
+SELECT m.id,m.type,CASE WHEN m.type='assistant' THEN m.data END,p.data
 FROM session_message m LEFT JOIN session_part p ON p.message_id=m.id AND p.session_id=m.session_id
 WHERE m.session_id=?1 ORDER BY m.seq,p.ordinal
 """
@@ -66,13 +66,23 @@ priv fn oc_rows(db: u64, query: str, id: str, mut p: Parser) needs { LocalSqlite
         if message != last {
             last = message.clone()
             p.oc_seen.clear()
+            if p.tracker.measuring { p.tracker.quote = InputRate {} }
             if query == OC_LEGACY {
                 let data = oc_column(stmt, 2) ?? ""
                 role = ""
                 if (try std.json.Doc.parse_bytes_into(mut doc, data)).is_ok() {
                     role = field_text(doc.root(), "role")
+                    if p.tracker.measuring && role == "assistant" { p.tracker.quote = oc_rate(doc.root()) }
                 }
-            } else { role = oc_column(stmt, 1)? }
+            } else {
+                role = oc_column(stmt, 1)?
+                if p.tracker.measuring && role == "assistant" {
+                    let data = oc_column(stmt, 2) ?? ""
+                    if (try std.json.Doc.parse_bytes_into(mut doc, data)).is_ok() {
+                        p.tracker.quote = oc_rate(doc.root())
+                    }
+                }
+            }
             if role.is_empty() { oc_gap(mut p); continue }
             if role == "user" || role == "compaction" || role == "shell" { oc_boundary(mut p, "turn") }
         }

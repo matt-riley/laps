@@ -77,7 +77,7 @@ priv fn add_impact(mut row: Recommendation, s: Session, limit: u64) {
             let seq = s.sequences[next]
             if !qualifying_read(seq, limit) || d.previous_line < seq.first || d.line <= seq.first { continue }
         } else if row.rule == "identical_reads" || d.github != (row.rule == "github_checks") { continue }
-        tally_duplicate(mut total, d)
+        tally_duplicate(mut total, d, d.quote)
     }
     if total.repeats > 0 {
         price(mut total, Options {})
@@ -276,7 +276,8 @@ priv fn print_advice(report: Advice, json: bool) -> str {
         if row.rule == "identical_reads" { out.push(" (${row.repeat_calls} repeats after the first reads)") }
         if row.impact is .Some(t) {
             measured = true
-            out.push(".\n   Impact  ·  ${t.repeats} measured repeats  ·  ~${t.estimated_tokens} output tokens  ·  ${money(t.scenario_usd)} input scenario")
+            out.push(".\n   Impact  ·  ${t.repeats} measured repeats  ·  ~${t.estimated_tokens} output tokens")
+            append_subtotal(mut out, t)
             if t.timed > 0 { out.push("  ·  ${elapsed(t.runtime_ms)} tool time for ${t.timed}/${t.repeats}") }
         }
         out.push(".\n   Recent  ·  ${row.recent_count} in ${plural(row.recent_sessions, "session")}")
@@ -296,7 +297,7 @@ priv fn print_advice(report: Advice, json: bool) -> str {
         }
     }
     if measured {
-        out.push("\nImpact assumes 4 bytes/token and one input at USD 1/million tokens. Tool times can overlap. Actual savings are unknown.\n")
+        out.push("\nImpact assumes 4 bytes/token and one uncached input at the model rate where known. Tool times can overlap. Actual savings are unknown.\n")
     }
     if i < report.matched { out.push("\nShowing $i of ${report.matched}. Increase --top to see more.\n") }
     out.push("\nInspect with laps explain ID --source NAME using the original roots and archive flags.\n")

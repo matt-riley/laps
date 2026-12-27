@@ -98,6 +98,7 @@ priv fn agy_result(mut p: Parser, step: AgyStep, call: Pending) {
         boundary(mut p.tracker, "unfinished")
         return
     }
+    if p.tracker.measuring { p.tracker.quote = call.quote.clone() }
     p.tracker.time_ms = step.time_ms
     let error = step.status == "ERROR"
     if error && p.tracker.advising && call.name == "mcp" { mcp_issue(mut p.tracker, step.content) }
@@ -213,6 +214,12 @@ priv fn agy_record(mut p: Parser, obj: std.json.DocNode) {
     if kind == "PLANNER_RESPONSE" && obj.get("tool_calls") is .Some(calls) {
         if !calls.is_array() { parser_gap(mut p); return }
         let truncated = agy_truncated(obj, "tool_calls")
+        let quote = InputRate {}
+        if p.tracker.measuring {
+            let model = field_text(obj, "model")
+            if model.is_empty() { model = field_text(obj, "model_id") }
+            quote = listed_rate(model)
+        }
         let it = calls.elems()
         while it.next(calls) is .Some(call) {
             let raw = field_text(call, "name")
@@ -226,7 +233,7 @@ priv fn agy_record(mut p: Parser, obj: std.json.DocNode) {
             let check = if (p.tracker.advising || p.tracker.measuring) && name == "run_command" && !truncated && call.get("args") is .Some(args) {
                 github_check(field_text(args, "CommandLine"))
             } else { Check.Other }
-            step.calls.push(Pending { name, key, request: "$index", check })
+            step.calls.push(Pending { name, key, request: "$index", check, quote: quote.clone() })
         }
     } else if kind != "PLANNER_RESPONSE" && field_text(obj, "source") == "MODEL" {
         step.result = true

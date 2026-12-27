@@ -1,0 +1,79 @@
+namespace laps
+
+test "pricing uses Codex context size and clears missing or mismatched turns" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("/example.jsonl", """
+{"type":"session_meta","payload":{"id":"demo","cwd":"/test"}}
+{"type":"turn_context","payload":{"turn_id":"a","model":"gpt-5.4"}}
+{"type":"event_msg","payload":{"type":"item_completed","turn_id":"a","item":{"type":"CommandExecution","command":["foo"],"cwd":"/test","exit_code":0,"aggregated_output":"same"}}}
+{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":272000}}}}
+{"type":"event_msg","payload":{"type":"item_completed","turn_id":"a","item":{"type":"CommandExecution","command":["foo"],"cwd":"/test","exit_code":0,"aggregated_output":"same"}}}
+{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":272001}}}}
+{"type":"event_msg","payload":{"type":"item_completed","turn_id":"a","item":{"type":"CommandExecution","command":["foo"],"cwd":"/test","exit_code":0,"aggregated_output":"same"}}}
+{"type":"event_msg","payload":{"type":"item_completed","turn_id":"b","item":{"type":"CommandExecution","command":["foo"],"cwd":"/test","exit_code":0,"aggregated_output":"same"}}}
+{"type":"event_msg","payload":{"type":"task_started","turn_id":"c"}}
+{"type":"event_msg","payload":{"type":"item_completed","turn_id":"c","item":{"type":"CommandExecution","command":["foo"],"cwd":"/test","exit_code":0,"aggregated_output":"same"}}}
+""")?
+        let opts = Options { source: "codex", command: "waste", roots: ["/example.jsonl"] }
+        let r = waste_report(opts)
+        measure(mut r, scan(opts), opts)
+        rank_waste(mut r, opts)
+        assert r.totals.repeats == 4
+        assert r.totals.priced_repeats == 2 && r.totals.unpriced_bytes == 8
+        assert r.totals.rates.len() == 2 && r.totals.rates[0].basis == "catalog-long"
+        assert (r.totals.scenario_usd ?? -1.0) == 0.0000075
+        assert print_waste(r, false).contains("Unpriced")
+    }
+}
+
+test "pricing prefers Pi input cost even on shared responses without charging context" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("/example.jsonl", """
+{"type":"session","id":"test"}
+{"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","name":"read","id":"a","arguments":{"path":"x"}}]}}
+{"type":"message","message":{"role":"toolResult","toolName":"read","toolCallId":"a","content":"text"}}
+{"type":"message","message":{"role":"assistant","model":"gpt-5.4","usage":{"input":100,"totalTokens":900,"cost":{"input":0.0004,"total":0.9}},"content":[{"type":"toolCall","name":"read","id":"b","arguments":{"path":"x"}},{"type":"toolCall","name":"other","id":"c"}]}}
+{"type":"message","message":{"role":"toolResult","toolName":"read","toolCallId":"b","content":"text"}}
+{"type":"message","message":{"role":"assistant","model":"gpt-5.4","usage":{"input":0,"totalTokens":2,"cost":{"input":0}},"content":[{"type":"toolCall","name":"read","id":"d","arguments":{"path":"x"}}]}}
+{"type":"message","message":{"role":"toolResult","toolName":"read","toolCallId":"d","content":"text"}}
+""")?
+        let opts = Options { command: "waste", roots: ["/example.jsonl"] }
+        let r = waste_report(opts)
+        measure(mut r, scan(opts), opts)
+        rank_waste(mut r, opts)
+        assert r.totals.repeats == 2 && r.totals.pi_tokens == 2 && r.totals.pi_priced == 0
+        assert r.totals.rates.len() == 2
+        assert r.totals.rates[0].basis == "pi-log" && r.totals.rates[0].usd_per_million == 4.0
+        assert (r.totals.scenario_usd ?? -1.0) == 0.0000065
+    }
+}
+
+test "pricing keeps the model subtotal visible for sources and ranked sessions" {
+    let t = Tracker { measuring: true, quote: listed_rate("gpt-5.4") }
+    for i in 1..3u64 {
+        t.line = i
+        codex_command(mut t, "shell", "example", false, "testtest")
+    }
+    let opts = Options { source: "codex", command: "waste" }
+    let r = waste_report(opts)
+    measure(mut r, History { sessions: [move t.data] }, opts)
+    rank_waste(mut r, opts)
+    let output = print_waste(r, false)
+    assert output.split("~2 tokens  ·  USD 0.000005").len() == 4
+    assert output.contains("catalog") && !output.contains("override")
+}
+
+test "pricing reports no dollar figure for an unrecognised model" {
+    let t = Tracker { measuring: true, quote: listed_rate("gpt-5.4-private") }
+    for i in 1..3u64 {
+        t.line = i
+        codex_command(mut t, "shell", "example", false, "test")
+    }
+    let opts = Options { source: "codex", command: "waste" }
+    let r = waste_report(opts)
+    measure(mut r, History { sessions: [move t.data] }, opts)
+    rank_waste(mut r, opts)
+    let output = print_waste(r, false)
+    assert r.totals.repeats == 1 && r.totals.scenario_usd.is_none() && r.totals.rates.is_empty()
+    assert !output.contains("USD") && !print_waste(r, true).contains("private")
+}

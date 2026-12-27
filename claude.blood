@@ -121,6 +121,7 @@ priv fn claude_result(mut p: Parser, block: std.json.DocNode) {
         boundary(mut p.tracker, "unmatched")
         return
     }
+    if p.tracker.measuring { p.tracker.quote = call.quote.clone() }
     let error = flag_value(block, "is_error")
     if p.tracker.advising && error {
         if call.name == "bash" { shell_issue(mut p.tracker, call.check, .None, claude_content(block, false)) }
@@ -190,7 +191,16 @@ priv fn claude_record(mut p: Parser, obj: std.json.DocNode) {
                 let check = if (p.tracker.advising || p.tracker.measuring) && name == "bash" && block.get("input") is .Some(args) {
                     github_check(field_text(args, "command"))
                 } else { Check.Other }
-                p.pending.insert(move id, Pending { name, key, request, background, check })
+                let quote = InputRate {}
+                if p.tracker.measuring {
+                    let input = 0u64
+                    if m.get("usage") is .Some(usage) {
+                        input = usage_count(usage, "input_tokens") + usage_count(usage, "cache_read_input_tokens")
+                            + usage_count(usage, "cache_creation_input_tokens")
+                    }
+                    quote = listed_rate(field_text(m, "model"), input)
+                }
+                p.pending.insert(move id, Pending { name, key, request, background, check, quote })
                 p.tracker.data.has_requests = true
             } else if kind == "user" && typ == "tool_result" {
                 result = true

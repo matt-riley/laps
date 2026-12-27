@@ -21,6 +21,7 @@ priv fn call_key(call: std.json.DocNode, tool: str) -> str {
 priv fn remember(mut p: Parser, m: std.json.DocNode) {
     let .Some(content) = m.get("content") else { return }
     if !content.is_array() { return }
+    let quote = if p.tracker.measuring { pi_rate(m) } else { InputRate {} }
     let usage = if p.tracker.measuring { pi_usage(m, content) } else { PiUsage {} }
     let it = content.elems()
     while it.next(content) is .Some(c) {
@@ -31,7 +32,7 @@ priv fn remember(mut p: Parser, m: std.json.DocNode) {
         if !id.is_empty() {
             let key = call_key(c, name)
             let check = if p.tracker.measuring && name == "bash" { github_check(key) } else { Check.Other }
-            p.pending.insert(move id, Pending { name, key, usage, check })
+            p.pending.insert(move id, Pending { name, key, usage, check, quote: quote.clone() })
         }
     }
 }
@@ -80,11 +81,13 @@ priv fn result(mut p: Parser, m: std.json.DocNode) {
     let error = if m.get("isError") is .Some(e) { e.as_bool() ?? false } else { false }
     let key = ""
     p.tracker.preview = false
+    p.tracker.quote = InputRate {}
     p.tracker.usage = PiUsage {}
     p.tracker.text_bytes = .None
     let check = Check.Other
     if p.pending.remove(field_text(m, "toolCallId")) is .Some(item) && item.name == name {
         key = item.key.clone()
+        p.tracker.quote = item.quote.clone()
         p.tracker.usage = item.usage
         check = item.check
     }
