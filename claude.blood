@@ -88,15 +88,25 @@ priv fn claude_key(block: std.json.DocNode, name: str, cwd: str) -> str {
     "${cwd.len()}/$cwd/$offset/$limit/${pages.len()}/$pages/$path"
 }
 
+priv fn claude_placeholder(text: str) -> bool {
+    text.starts_with("(Bash completed") || text.starts_with("Command running in background")
+        || text.starts_with("<persisted-output>")
+}
+
 priv fn claude_content(block: std.json.DocNode, bash: bool) -> str {
     let .Some(content) = block.get("content") else { return "" }
     if content.as_str() is .Some(value) {
-        if bash && (value.starts_with("(Bash completed") || value.starts_with("Command running in background")
-            || value.starts_with("<persisted-output>")) { return "" }
+        if bash && claude_placeholder(value) { return "" }
         return value.clone()
     }
-    if content.is_array() && content.len() > 0 { return content.encode() }
-    ""
+    if !content.is_array() || content.len() == 0 { return "" }
+    if bash {
+        let it = content.elems()
+        while it.next(content) is .Some(part) {
+            if field_text(part, "type") == "text" && claude_placeholder(field_text(part, "text")) { return "" }
+        }
+    }
+    content.encode()
 }
 
 priv fn claude_result(mut p: Parser, block: std.json.DocNode) {
