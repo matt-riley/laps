@@ -3,7 +3,7 @@ namespace laps
 test "positive unique thresholds and a date filter" {
     let o = options(["simulate", "--read-limit", "10,20,10", "--since", "2026-01-01"], 0)?
     assert o.limits.len() == 2
-    assert o.cutoff > 0
+    assert (o.cutoff ?? 0) > 0
     assert (try options(["simulate", "--read-limit", "0"], 0)).is_err()
 }
 

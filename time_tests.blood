@@ -1,0 +1,52 @@
+namespace laps
+
+test "UTC cutoff at the Unix epoch excludes older and undated sessions" {
+    let epoch = options(["analyse", "--since", "1970-01-01"], 0)?
+    assert !selected(Session {}, epoch)
+    assert !selected(Session { started: "1969-12-31T23:59:59Z" }, epoch)
+    assert selected(Session { started: "1969-12-31T19:00:00-05:00" }, epoch)
+    assert selected(Session {}, Options {})
+    let rolling = options(["doctor", "--since", "1d"], 86400000000000i64)?
+    assert !selected(Session {}, rolling)
+}
+
+test "UTC start orders Claude ownership across different offsets and fractional seconds" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/logs")?
+        let log = """
+{"type":"assistant","sessionId":"original","timestamp":"2026-01-02T00:30:00+01:00","message":{"content":[{"type":"tool_use","id":"toolu_shared","name":"Read","input":{"file_path":"test"}}]}}
+{"type":"user","sessionId":"original","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_shared","content":"ok"}]}}
+"""
+        let copy = log.replace("original", "copy").replace("2026-01-02T00:30:00+01:00", "2026-01-01T23:30:00.001Z")
+        std.sys.write_text("/logs/a.jsonl", copy)?
+        std.sys.write_text("/logs/b.jsonl", log)?
+        let opts = Options { source: "claude", roots: ["/logs"] }
+        let h = scan(opts)
+        assert h.sessions.len() == 2 && h.sessions[0].id == "original" && h.sessions[0].calls == 1
+        assert h.sessions[1].claude.inherited == 1 && total(h).calls == 1
+        opts.prefix = "copy"
+        let one = scan(opts)
+        assert one.sessions.len() == 1 && one.sessions[0].calls == 0
+        std.sys.write_text("/logs/b.jsonl", log.replace("2026-01-02T00:30:00+01:00", "2026-01-01T23:30:00Z"))?
+        let fractional = scan(opts)
+        assert fractional.sessions.len() == 1 && fractional.sessions[0].claude.inherited == 1
+        std.sys.write_text("/logs/a.jsonl", copy.replace("2026-01-01T23:30:00.001Z", ""))?
+        let undated = scan(opts)
+        assert undated.sessions.len() == 1 && undated.sessions[0].claude.inherited == 1
+    }
+}
+
+test "UTC days govern whether recent recommendations recur on separate dates" {
+    let report = Advice { source: "pi", as_of_ms: 172800000i64 }
+    for stamp in ["1970-01-02T00:30:00+01:00", "1970-01-01T23:45:00Z"] {
+        let s = Session { id: stamp.clone(), started: stamp.clone(), calls: 3,
+            sequences: [Sequence { count: 3, identical: 2, batches: 3 }] }
+        session_advice(mut report, "pi", s, 3)
+    }
+    rank_advice(mut report, 5)
+    let row = report.recommendations[0]
+    assert !row.sources[0].multiple_recent_days && row.decision == "review"
+    assert row.recent_sessions == 2
+    assert advice_day("1970-01-02T00:30:00+01:00") == "1970-01-01"
+    assert advice_day("1970-01-01T23:30:00-01:00") == "1970-01-02"
+}

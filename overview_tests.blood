@@ -28,7 +28,7 @@ test "compare rolls seven days from one clock and rejects unsupported filters" {
     let now = std.time.parse_rfc3339("2026-06-22T01:02:03Z")?
     let opts = options(["compare"], now.ns)?
     assert opts.source == "all"
-    assert opts.cutoff == std.time.parse_rfc3339("2026-06-08T01:02:03Z")?.ns
+    assert (opts.cutoff ?? 0) == std.time.parse_rfc3339("2026-06-08T01:02:03Z")?.ns
     assert opts.compare_start == std.time.parse_rfc3339("2026-06-15T01:02:03Z")?.ns
     assert opts.compare_end == now.ns
     assert (try options(["compare", "--since", "0d"], now.ns)).is_err()

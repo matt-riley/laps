@@ -84,6 +84,11 @@ priv fn add_impact(mut row: Recommendation, s: Session, limit: u64) {
     }
 }
 
+priv fn advice_day(started: str) -> str {
+    let .Ok(stamp) = try std.time.parse_rfc3339(started) else { return "unknown date" }
+    std.time.format_date(std.time.utc(stamp).date)
+}
+
 // Prefer the strongest recent example, then the strongest historical one.
 // Break ties by ID so discovery order cannot change the evidence.
 priv fn include_example(mut row: Recommendation, source: str, age: Age, move example: Example, count: u64, repeats: u64) {
@@ -94,7 +99,8 @@ priv fn include_example(mut row: Recommendation, source: str, age: Age, move exa
     let undated = if age is .Unknown { 1u64 } else { 0u64 }
     for group in mut row.sources {
         if group.source != source { continue }
-        if recent > 0 && group.recent_sessions > 0 && example.started[0..10] != group.example.started[0..10] {
+        if recent > 0 && group.recent_sessions > 0 && !group.multiple_recent_days
+            && advice_day(example.started) != advice_day(group.example.started) {
             group.multiple_recent_days = true
         }
         let stronger = example.count > group.example.count || (example.count == group.example.count && example.id < group.example.id)
@@ -285,7 +291,7 @@ priv fn print_advice(report: Advice, json: bool) -> str {
         for group in row.sources {
             let ex = group.example
             let unit = if group.source == "opencode" { "row" } else { "line" }
-            let date = if ex.started.len() >= 10 { ex.started[0..10].clone() } else { "unknown date" }
+            let date = advice_day(ex.started)
             out.push("   ${source_name(group.source)}  ·  ${group.count} in ${plural(group.sessions, "session")}  ·  ${group.recent_count} recent in ${plural(group.recent_sessions, "session")}  ·  example from $date  ·  ${ex.project}\n")
             out.push("     ${ex.id}  ·  ")
             if ex.last == ex.first { out.push("$unit ${ex.first}") }

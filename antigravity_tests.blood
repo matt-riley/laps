@@ -32,7 +32,7 @@ test "Antigravity finds desktop and CLI transcripts, skips chunks and recognises
         assert filtered.sessions.len() == 1 && filtered.sessions[0].id == "main"
         o.top_level = false
         o.roots.push("$desktop/transcript_full.jsonl")
-        o.cutoff = since("2026-07-01", 0)?
+        o.cutoff = .Some(since("2026-07-01", 0)?)
         assert scan(o).duplicates == 1 && scan(o).filtered == 1
         assert (try options(["--source","agy","--with-archive"], 0)).is_err()
     }

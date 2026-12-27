@@ -261,6 +261,7 @@ include unrelated work. After a change, repeat the scan with
 tasks and check coverage. A rule can disappear when it falls below threshold.
 
 Recent sessions started in the last 30 days, within the selected history.
+Laps uses UTC dates for recurrence and for examples in the text report.
 Laps ranks findings by decision, then by recent session and match counts,
 evidence level, total count and rule name. A large historical incident can
 therefore appear below a smaller recurring problem.
@@ -508,8 +509,10 @@ outside this scanner.
   owns the file. Subagent IDs have the form `agentId@sessionId`.
 - The second pass replays each selected thread. Shared `toolu_` result
   IDs count once across the indexed files. Top-level threads take priority,
-  then earlier start times and session IDs. Filters apply after ownership
-  is assigned, so `explain` agrees with `analyse` over the same roots.
+  then earlier start times and session IDs. Laps compares the recorded instants
+  across time zones and puts undated sessions last within each group.
+  Filters apply after ownership is assigned, so `explain` agrees with
+  `analyse` over the same roots.
   Coverage includes duplicate, inherited and unmatched results, and
   requests with no recorded result.
 - Read-only streaks include Read, Grep, Glob, LS, ToolSearch, WebFetch
