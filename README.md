@@ -115,13 +115,17 @@ results. Laps can count those calls but cannot tell whether the text changed.
   text explain the gap. Some agents strip previews before reporting text,
   so those appear as unavailable. Other tools and failed calls stay out of
   the denominator. Reread comparisons are a separate content check and
-  can include previews.
+  can include previews. For direct Pi reads and Bash results, a true
+  `details.truncated` or `details.truncation.truncated` flag, or a nonempty
+  `details.fullOutputPath`, marks a preview. Laps never opens that path.
 - **Confirmed repeats** use the same criteria as `waste`. The timed and
   priced counts show which repeats contribute to the estimates.
 - **Status** distinguishes `no_history`, `no_matches`, `no_calls` and
   `no_candidates` from `observed` (no detected gaps in the measured fields),
   `limited` (known gaps) and `partial` (skipped inputs or invalid records).
-  A successful scan cannot detect unlogged activity.
+  For Pi, `incomplete` counts Codemode blocks with incomplete child lists.
+  Requests with an ID that still lack a result at a gap, branch change or
+  end of file count as unfinished. A successful scan cannot detect unlogged activity.
 
 ### Compare two periods
 

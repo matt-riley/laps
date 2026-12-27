@@ -30,8 +30,15 @@ priv fn pi_usage(m: std.json.DocNode, blocks: std.json.DocNode) -> PiUsage {
     result
 }
 
+// Match the companion extension's exclusions for direct results too.
+priv fn pi_preview(m: std.json.DocNode) -> bool {
+    let .Some(d) = m.get("details") else { return false }
+    if flag_value(d, "truncated") || !field_text(d, "fullOutputPath").is_empty() { return true }
+    if d.get("truncation") is .Some(cut) { return flag_value(cut, "truncated") }
+    false
+}
+
 priv fn pi_shell_text(m: std.json.DocNode) -> str {
-    if m.get("details") is .Some(d) && (d.get("truncation").is_some() || d.get("fullOutputPath").is_some()) { return "" }
     let .Some(body) = m.get("content") else { return "" }
     pi_result_text(body)
 }

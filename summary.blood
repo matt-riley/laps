@@ -51,7 +51,7 @@ priv fn total(h: History) -> Totals {
     for s in h.sessions {
         if s.subagent { t.subagents += 1 }
         if s.calls > 0 { t.with_calls += 1 }
-        else if s.has_requests { t.request_only += 1 }
+        else if s.has_requests && s.results == 0 { t.request_only += 1 }
         t.copilot.commands += s.copilot.commands
         t.copilot.unknown_exit += s.copilot.unknown_exit
         t.copilot.nonzero += s.copilot.nonzero

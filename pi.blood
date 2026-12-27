@@ -27,9 +27,14 @@ priv fn remember(mut p: Parser, m: std.json.DocNode) {
     while it.next(content) is .Some(c) {
         if !c.is_object() || field_text(c, "type") != "toolCall" { continue }
         let name = field_text(c, "name")
-        if name != "bash" && name != "read" && name != "codemode" { continue }
+        p.tracker.data.has_requests = true
         let id = field_text(c, "id")
         if !id.is_empty() {
+            // Track other tool IDs for completion coverage only.
+            if name != "bash" && name != "read" && name != "codemode" {
+                p.pending.insert(move id, Pending { name, key: "" })
+                continue
+            }
             let key = call_key(c, name)
             let check = if p.tracker.measuring && name == "bash" { github_check(key) } else { Check.Other }
             p.pending.insert(move id, Pending { name, key, usage, check, quote: quote.clone() })
@@ -66,7 +71,7 @@ priv fn expand(mut t: Tracker, block: std.json.DocNode, m: std.json.DocNode) {
 
 priv fn result(mut p: Parser, m: std.json.DocNode) {
     let name = label(field_text(m, "toolName"))
-    if name.is_empty() { invalid(mut p.tracker); return }
+    if name.is_empty() { parser_gap(mut p); return }
     outer_result(mut p.tracker, name)
     if name == "codemode" {
         p.tracker.data.wrappers += 1
@@ -89,7 +94,7 @@ priv fn result(mut p: Parser, m: std.json.DocNode) {
     }
     let error = if m.get("isError") is .Some(e) { e.as_bool() ?? false } else { false }
     let key = ""
-    p.tracker.preview = false
+    p.tracker.preview = p.tracker.measuring && (name == "read" || name == "bash") && pi_preview(m)
     p.tracker.quote = InputRate {}
     p.tracker.usage = PiUsage {}
     p.tracker.text_bytes = .None
@@ -105,9 +110,6 @@ priv fn result(mut p: Parser, m: std.json.DocNode) {
         content = value.encode()
         if p.tracker.measuring {
             p.tracker.text_bytes = .Some(text_size(value))
-            if m.get("details") is .Some(d) && d.get("truncation") is .Some(cut) {
-                p.tracker.preview = flag_value(cut, "truncated")
-            }
         }
     }
     if p.tracker.advising && error && name == "bash" && m.get("content") is .Some(body) {
@@ -115,18 +117,18 @@ priv fn result(mut p: Parser, m: std.json.DocNode) {
     }
     observe(mut p.tracker, name, key, error, false, content)
     if p.tracker.measuring && name == "bash" {
-        let output = if error { "" } else { pi_shell_text(m) }
+        let output = if error || p.tracker.preview { "" } else { pi_shell_text(m) }
         let _ = compare_shell(mut p.tracker, name, key, error, output, check)
     }
 }
 
 priv fn record(mut p: Parser, obj: std.json.DocNode) {
-    if !obj.is_object() { invalid(mut p.tracker); return }
+    if !obj.is_object() { parser_gap(mut p); return }
     let kind = field_text(obj, "type")
     if kind == "session" {
-        if p.header { invalid(mut p.tracker); return }
+        if p.header { parser_gap(mut p); return }
         let id = label(field_text(obj, "id"))
-        if id.is_empty() { invalid(mut p.tracker); return }
+        if id.is_empty() { parser_gap(mut p); return }
         let cwd = field_text(obj, "cwd")
         p.tracker.data.id = move id
         p.tracker.data.project = label(std.path.file_name(cwd) ?? "?")
@@ -134,15 +136,15 @@ priv fn record(mut p: Parser, obj: std.json.DocNode) {
         p.header = true
         return
     }
-    if !p.header || kind.is_empty() { invalid(mut p.tracker); return }
+    if !p.header || kind.is_empty() { parser_gap(mut p); return }
     if !p.last.is_empty() && obj.get("parentId").is_some() && field_text(obj, "parentId") != p.last {
         p.tracker.data.branches += 1
         boundary(mut p.tracker, "branch")
-        p.pending.clear()
+        finish_pending(mut p)
     }
     p.last = field_text(obj, "id")
     if kind != "message" { return }
-    let .Some(m) = obj.get("message") else { invalid(mut p.tracker); return }
+    let .Some(m) = obj.get("message") else { parser_gap(mut p); return }
     match field_text(m, "role") {
         "assistant" => remember(mut p, m),
         "toolResult" => {
@@ -160,7 +162,7 @@ priv fn record(mut p: Parser, obj: std.json.DocNode) {
             p.tracker.recent.clear()
             p.tracker.reads.clear()
         }
-        "" => invalid(mut p.tracker),
+        "" => parser_gap(mut p),
         _ => (),
     }
 }
