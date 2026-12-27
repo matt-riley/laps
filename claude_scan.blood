@@ -94,7 +94,9 @@ priv fn scan_claude(opts: Options) -> History needs { std.sys.Fs, std.tasks.Task
         if !selected(file.meta, opts) { h.filtered += 1; continue }
         replays.push(ClaudeReplay { path: move file.path, owner: move file.owner, cwd: move file.cwd, meta: move file.meta, excluded: move excluded })
     }
-    for item in move std.tasks.par_map_dynamic(replays, 1, |file| claude_replay(file, opts)) {
+    let paths: Vec<str> = []
+    for file in replays { paths.push(file.path.clone()) }
+    for item in move in_order(std.tasks.par_map_dynamic(largest_first(paths), 1, |job| Done { index: job.index, value: claude_replay(replays[job.index], opts) })) {
         if move item is .Some(s) { h.sessions.push(move s) } else { h.skipped += 1 }
     }
     move h
