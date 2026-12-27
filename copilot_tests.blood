@@ -115,3 +115,27 @@ invalid
     assert s.copilot.duplicates == 1 && s.copilot.unmatched == 1
     assert s.runs[0].next_tool == "gap"
 }
+
+test "Copilot keeps only selected threads per log and deduplicates by the main ID" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let child = """
+
+{"type":"subagent.started","agentId":"x","data":{"toolCallId":"spawn"}}
+{"type":"tool.execution_start","agentId":"x","data":{"toolCallId":"a","toolName":"view","arguments":{"path":"p"}}}
+{"type":"tool.execution_complete","data":{"toolCallId":"a","success":true}}
+"""
+        for (dir, id) in [("a", "one"), ("b", "one"), ("c", "two")] {
+            std.sys.Fs.make_dir_all("/logs/$dir")?
+            std.sys.write_text("/logs/$dir/events.jsonl", "{\"type\":\"session.start\",\"data\":{\"sessionId\":\"$id\"}}$child")?
+        }
+        // Only subagents match. The main ID must still settle the duplicate.
+        let opts = Options { source: "copilot", command: "explain", prefix: "a1@", roots: ["/logs"] }
+        let file = copilot_file("/logs/a/events.jsonl", opts) ?? CopilotFile { id: "" }
+        assert file.id == "one" && file.filtered == 1 && file.sessions.len() == 1
+        let h = scan(opts)
+        assert h.files == 3 && h.duplicates == 1 && h.filtered == 2 && h.skipped == 0
+        assert h.sessions.len() == 2
+        assert h.sessions[0].id == "a1@one" && h.sessions[1].id == "a1@two"
+        assert h.sessions[0].events.len() == 1
+    }
+}

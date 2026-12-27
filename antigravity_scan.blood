@@ -33,24 +33,33 @@ priv fn agy_file(path: str, opts: Options) -> Option<AgyFile> needs { std.sys.Fs
     .Some(AgyFile { session: move p.tracker.data, children })
 }
 
+// List the transcripts to parse under one root. Skip IDs resolved by earlier
+// roots before reading them. Copies within this root stay, so a valid one can
+// still replace an unreadable first copy.
+priv fn agy_paths(root: str, opts: Options, mut h: History) -> Vec<str> needs { std.sys.Fs } {
+    let files: Vec<str> = []
+    collect(root, opts.source, mut files, mut h.skipped)
+    files.sort()
+    let full: Set<str> = Set.new()
+    for path in files {
+        if path.ends_with("/transcript_full.jsonl") { let _ = full.insert(std.path.parent(path) ?? "") }
+    }
+    let paths: Vec<str> = []
+    for path in move files {
+        if path.ends_with("/transcript.jsonl") && full.contains(std.path.parent(path) ?? "") { continue }
+        h.files += 1
+        if h.ids.contains(agy_id(path)) { h.duplicates += 1; continue }
+        paths.push(move path)
+    }
+    move paths
+}
+
 priv fn scan_antigravity(opts: Options) -> History needs { std.sys.Fs, std.tasks.Tasks } {
     let h = History {}
     let children: Set<str> = Set.new()
     let sessions: Vec<Session> = []
     for root in opts.roots {
-        let files: Vec<str> = []
-        collect(root, opts.source, mut files, mut h.skipped)
-        files.sort()
-        let full: Set<str> = Set.new()
-        for path in files {
-            if path.ends_with("/transcript_full.jsonl") { let _ = full.insert(std.path.parent(path) ?? "") }
-        }
-        let paths: Vec<str> = []
-        for path in move files {
-            if path.ends_with("/transcript.jsonl") && full.contains(std.path.parent(path) ?? "") { continue }
-            paths.push(move path)
-        }
-        h.files += paths.len()
+        let paths = agy_paths(root, opts, mut h)
         let parsed = in_order(std.tasks.par_map_dynamic(largest_first(paths), 1, |job| Done { index: job.index, value: agy_file(job.path, opts) }))
         let i = 0u64
         for item in move parsed {

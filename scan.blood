@@ -194,7 +194,7 @@ priv fn scan(opts: Options) -> History needs { std.sys.Fs, std.tasks.Tasks } {
         files.sort()
         h.files += files.len()
         if opts.source == "copilot" {
-            for threads in move in_order(std.tasks.par_map_dynamic(largest_first(files), 1, |job| Done { index: job.index, value: copilot_file(job.path, opts) })) { copilot_merge(mut h, move threads, opts) }
+            for file in move in_order(std.tasks.par_map_dynamic(largest_first(files), 1, |job| Done { index: job.index, value: copilot_file(job.path, opts) })) { copilot_merge(mut h, move file) }
             continue
         }
         for item in move in_order(std.tasks.par_map_dynamic(largest_first(files), 1, |job| Done { index: job.index, value: scan_file(job.path, opts) })) {
