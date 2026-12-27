@@ -102,7 +102,7 @@ priv fn result(mut p: Parser, m: std.json.DocNode) {
         }
     }
     if p.tracker.advising && error && name == "bash" && m.get("content") is .Some(body) {
-        shell_issue(mut p.tracker, .Other, .None, body.encode())
+        shell_issue(mut p.tracker, .Other, .None, pi_result_text(body))
     }
     observe(mut p.tracker, name, key, error, false, content)
     if p.tracker.measuring && name == "bash" {

@@ -30,8 +30,15 @@ priv struct Event {
     previous_line: u64 = 0, action: str = "",
 }
 
+@derive(Copy, std.Json)
+priv struct OutputCoverage {
+    candidates: u64 = 0, usable: u64 = 0, no_key: u64 = 0, previews: u64 = 0, unavailable: u64 = 0,
+}
+
 @derive(std.Json)
 priv struct Session {
+    @std.Json(omit_empty)
+    output_coverage: Option<OutputCoverage> = .None,
     @std.Json(omit_empty)
     duplicates: Vec<Duplicate> = [],
     @std.Json(omit_empty)
@@ -129,6 +136,11 @@ priv fn observe(mut t: Tracker, name: str, key: str, error: bool, nested: bool, 
     retry_rule: str = "repeat_failure") {
     t.data.calls += 1
     if nested { t.data.nested += 1 }
+    // Direct shells count in compare_shell, including shell-classified reads.
+    // Pi's nested calls have keys and status but no individual result text.
+    if t.measuring && !shell && !error && (name == "read" || (nested && name == "bash")) {
+        record_coverage(mut t, key, content)
+    }
     if error { t.data.errors += 1 }
     let prior = 0u64
     let action = ""

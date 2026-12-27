@@ -1,0 +1,196 @@
+namespace laps
+
+priv fn per_thousand(n: u64, base: u64) -> Option<f64> {
+    if base == 0 { return .None }
+    .Some(1000.0 * n.to_f64() / base.to_f64())
+}
+
+priv fn difference(before: Option<f64>, after: Option<f64>) -> Option<f64> {
+    if before is .Some(a) && after is .Some(b) { return .Some(b - a) }
+    .None
+}
+
+@derive(std.Json)
+priv struct Delta {
+    calls: i64, errors: i64, retries: i64, repeats: i64, estimated_tokens: i64,
+    errors_per_1000: Option<f64>, retries_per_1000: Option<f64>, repeats_per_1000_usable: Option<f64>,
+}
+
+priv fn change(a: Metrics, b: Metrics) -> Delta {
+    Delta {
+        calls: b.calls.to_i64() - a.calls.to_i64(), errors: b.errors.to_i64() - a.errors.to_i64(),
+        retries: b.retries.to_i64() - a.retries.to_i64(), repeats: b.repeats.to_i64() - a.repeats.to_i64(),
+        estimated_tokens: b.estimated_tokens.to_i64() - a.estimated_tokens.to_i64(),
+        errors_per_1000: difference(a.errors_per_1000, b.errors_per_1000),
+        retries_per_1000: difference(a.retries_per_1000, b.retries_per_1000),
+        repeats_per_1000_usable: difference(a.repeats_per_1000_usable, b.repeats_per_1000_usable),
+    }
+}
+
+// Count each matching session once per rule, even if a fix brings the
+// diagnostic below recommend's cross-session display threshold.
+@derive(std.Json)
+priv struct RuleTrend { rule: str, previous_sessions: u64 = 0, current_sessions: u64 = 0 }
+
+priv fn count_rules(mut rows: Vec<RuleTrend>, s: Session, opts: Options, current: bool) {
+    let evidence = Advice { source: opts.source.clone(), as_of_ms: opts.as_of_ms }
+    session_advice(mut evidence, opts.source, s, opts.repeat_limit)
+    for item in evidence.recommendations {
+        let i = 0u64
+        while i < rows.len() && rows[i].rule != item.rule { i += 1 }
+        if i == rows.len() { rows.push(RuleTrend { rule: item.rule.clone() }) }
+        if current { rows[i].current_sessions += 1 } else { rows[i].previous_sessions += 1 }
+    }
+}
+
+@derive(std.Json)
+priv struct SourceComparison {
+    rules: Vec<RuleTrend>,
+    source: str, previous: Metrics, current: Metrics, delta: Delta,
+    undated: u64, skipped: u64, invalid: u64, filtered: u64, duplicates: u64,
+}
+
+@derive(std.Json)
+priv struct Comparison {
+    previous_start: str, current_start: str, until: str,
+    previous: Metrics, current: Metrics, delta: Delta, catalog_date: str = PRICE_DATE,
+    partial: bool, undated: u64, sources: Vec<SourceComparison>,
+}
+
+priv struct Windows {
+    previous: Sample = Sample {}, current: Sample = Sample {},
+    partial: bool = false, undated: u64 = 0, sources: Vec<SourceComparison> = [],
+}
+
+// Partition the already deduplicated scan once. Aggregate raw bytes across
+// sources before pricing, so rounding agrees with an all-source waste report.
+priv fn compare_source(mut windows: Windows, h: History, opts: Options) {
+    let rules: Vec<RuleTrend> = []
+    let prior = Sample {}
+    let recent = Sample {}
+    let undated = 0u64
+    let invalid = 0u64
+    for s in h.sessions {
+        invalid += s.invalid
+        let .Ok(start) = try std.time.parse_rfc3339(s.started) else { undated += 1; continue }
+        count_rules(mut rules, s, opts, start.ns >= opts.compare_start)
+        if start.ns < opts.compare_start {
+            include_session(mut prior, s)
+            include_session(mut windows.previous, s)
+        } else {
+            include_session(mut recent, s)
+            include_session(mut windows.current, s)
+        }
+    }
+    if h.skipped > 0 || invalid > 0 { windows.partial = true }
+    windows.undated += undated
+    let a = metrics(move prior, opts)
+    let b = metrics(move recent, opts)
+    let delta = change(a, b)
+    rules.sort_by { a, b => a.rule.cmp(b.rule) }
+    windows.sources.push(SourceComparison {
+        rules,
+        source: opts.source.clone(), previous: move a, current: move b, delta, undated,
+        skipped: h.skipped, invalid, filtered: h.filtered, duplicates: h.duplicates,
+    })
+}
+
+priv fn comparison(move windows: Windows, opts: Options) -> Comparison {
+    let a = metrics(move windows.previous, opts)
+    let b = metrics(move windows.current, opts)
+    let delta = change(a, b)
+    Comparison {
+        previous_start: std.time.format_rfc3339(std.time.Timestamp { ns: opts.cutoff }),
+        current_start: std.time.format_rfc3339(std.time.Timestamp { ns: opts.compare_start }),
+        until: std.time.format_rfc3339(std.time.Timestamp { ns: opts.compare_end }),
+        previous: move a, current: move b, delta, partial: windows.partial,
+        undated: windows.undated, sources: move windows.sources,
+    }
+}
+
+priv fn rate_text(n: Option<f64>, signed: bool = false) -> str {
+    let .Some(x) = n else { return "n/a" }
+    let out = if signed && x > 0.0 { "+" } else { "" }
+    std.text.push_f64(mut out, x, 2)
+    move out
+}
+
+priv fn signed_count(n: i64) -> str {
+    if n > 0 { "+$n" } else { "$n" }
+}
+
+priv fn comparison_row(mut out: str, label: str, cells: Vec<str>) {
+    out.push("  $label")
+    for _ in label.len()..25u64 { out.push(" ") }
+    for cell in cells {
+        if !cell.is_empty() {
+            out.push("  ")
+            std.text.push_pad_start(mut out, cell, 16, std.text.Char(32))
+        }
+    }
+    out.push("\n")
+}
+
+priv fn cost_text(m: Metrics) -> str {
+    if m.scenario_usd is .Some(cost) { return money(cost) }
+    "n/a"
+}
+
+priv fn time_text(m: Metrics) -> str {
+    if m.timed == 0 { return "n/a" }
+    elapsed(m.runtime_ms)
+}
+
+priv fn print_comparison(r: Comparison, json: bool) -> str {
+    if json { return "${std.json.encode(r)}\n" }
+    let a = r.previous
+    let b = r.current
+    let d = r.delta
+    let out = "laps  /  compare  ·  session starts in UTC, end exclusive\n"
+    out.push("  Previous  ${r.previous_start} to ${r.current_start}\n  Current   ${r.current_start} to ${r.until}\n")
+    if r.partial { out.push("Partial scan. Check skipped inputs and invalid records below.\n") }
+    if r.undated > 0 { out.push("Excluded ${r.undated} sessions without a valid start.\n") }
+    if a.calls == 0 || b.calls == 0 { out.push("Insufficient activity. Both periods need completed calls to compare rates.\n") }
+    out.push("\n")
+    comparison_row(mut out, "Metric", ["Previous", "Current", "Change"])
+    comparison_row(mut out, "Sessions with calls", ["${a.with_calls}/${a.sessions}", "${b.with_calls}/${b.sessions}"])
+    comparison_row(mut out, "Completed calls", ["${a.calls}", "${b.calls}", signed_count(d.calls)])
+    comparison_row(mut out, "Errors", ["${a.errors}", "${b.errors}", signed_count(d.errors)])
+    comparison_row(mut out, "Errors / 1k calls", [rate_text(a.errors_per_1000), rate_text(b.errors_per_1000), rate_text(d.errors_per_1000, true)])
+    comparison_row(mut out, "Repeat failures", ["${a.retries}", "${b.retries}", signed_count(d.retries)])
+    comparison_row(mut out, "Retries / 1k calls", [rate_text(a.retries_per_1000), rate_text(b.retries_per_1000), rate_text(d.retries_per_1000, true)])
+    comparison_row(mut out, "Usable output", ["${a.usable}/${a.candidates}", "${b.usable}/${b.candidates}"])
+    comparison_row(mut out, "Confirmed repeats", ["${a.repeats}", "${b.repeats}", signed_count(d.repeats)])
+    comparison_row(mut out, "Repeats / 1k usable", [rate_text(a.repeats_per_1000_usable), rate_text(b.repeats_per_1000_usable), rate_text(d.repeats_per_1000_usable, true)])
+    comparison_row(mut out, "Repeated tokens (est.)", ["${a.estimated_tokens}", "${b.estimated_tokens}", signed_count(d.estimated_tokens)])
+    comparison_row(mut out, "Timed / priced repeats", ["${a.timed} / ${a.priced_repeats}", "${b.timed} / ${b.priced_repeats}"])
+    comparison_row(mut out, "Recorded repeat time", [time_text(a), time_text(b)])
+    comparison_row(mut out, "Input cost (est.)", [cost_text(a), cost_text(b)])
+    out.push("\nBy source  ·  previous → current\n")
+    for s in r.sources {
+        let p = s.previous
+        let c = s.current
+        out.push("  ${source_name(s.source)}")
+        if p.calls + c.calls == 0 { out.push("  ·  no completed calls") }
+        else {
+            out.push("  ·  ${p.calls} → ${c.calls} calls  ·  ${rate_text(p.errors_per_1000)} → ${rate_text(c.errors_per_1000)} errors/1k\n")
+            out.push("    Usable ${p.usable}/${p.candidates} → ${c.usable}/${c.candidates}  ·  ${p.repeats} → ${c.repeats} confirmed repeats")
+        }
+        if s.skipped + s.invalid + s.undated > 0 { out.push("  ·  ${s.skipped} skipped, ${s.invalid} invalid, ${s.undated} undated") }
+        out.push("\n")
+        for rule in s.rules {
+            out.push("    ${rule.rule}  ·  ${rule.previous_sessions} → ${rule.current_sessions} affected sessions\n")
+        }
+    }
+    out.push("\nCheck source mix and usable output with laps doctor. Missing output can hide repeats.\n")
+    out.push("Times can overlap. Cost estimates one uncached input per priced repeat, at 4 bytes/token.\n")
+    move out
+}
+
+priv fn show_comparison(move windows: Windows, opts: Options) -> u8
+    needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let report = comparison(move windows, opts)
+    std.sys.Stdio.write_out(print_comparison(report, opts.json))?
+    if report.partial { return 1 }
+    0
+}

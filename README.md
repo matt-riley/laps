@@ -2,7 +2,8 @@
 
 Explore tool use in Pi, Codex, Claude Code, Antigravity, OpenCode and
 GitHub Copilot CLI on your machine. Find repeated file reads,
-shell retries and unchanged command results. Estimate repeated tool time and
+shell retries and unchanged command results. Check how much output each
+agent records and compare equal periods. Estimate repeated tool time and
 input cost by model, get recommendations for recurring problems and replay
 read-only thresholds against the same history.
 Written in Blood with a small C binding to the system SQLite library.
@@ -22,6 +23,8 @@ package is `libsqlite3-0`.
 ## Run
 
 ```sh
+laps doctor --since 30d
+laps compare
 laps analyse
 laps recommend --source all --since 30d
 laps waste --source all --since 30d
@@ -52,6 +55,67 @@ with `+`, groups consecutive identical tool names from one result where
 possible, and gives the earlier JSONL line or OpenCode row for repeats. In JSON mode
 `detail.events` has one event per completed call with its 1-based source
 line or row and the enclosing result's Unix time in milliseconds, or -1 if unknown.
+
+### Check coverage with `doctor`
+
+```sh
+laps doctor
+laps doctor --since 30d --json
+laps doctor --source pi --root ./logs
+```
+
+Run this before interpreting a low repeat count. For example, a Pi Codemode
+log may expose a hundred successful reads without recording any individual
+results. Laps can count those calls but cannot tell whether the text changed.
+
+- **Usable output** counts successful file reads and shell calls with a
+  request key and captured text that passes the scanner's preview checks.
+  A shell read counts once. Missing keys, marked previews and unavailable
+  text explain the gap. Some agents strip previews before reporting text,
+  so those appear as unavailable. Other tools and failed calls stay out of
+  the denominator. Reread comparisons are a separate content check and
+  can include previews.
+- **Confirmed repeats** use the same criteria as `waste`. The timed and
+  priced counts show which repeats contribute to the estimates.
+- **Status** distinguishes `no_history`, `no_matches`, `no_calls` and
+  `no_candidates` from `observed` (no detected gaps in the measured fields),
+  `limited` (known gaps) and `partial` (skipped inputs or invalid records).
+  A successful scan cannot detect unlogged activity.
+
+### Compare two periods
+
+```sh
+laps compare
+laps compare --source codex --project my-repo --since 14d
+laps compare --since 2026-01-08 --until 2026-01-15 --json
+```
+
+The default compares the last seven rolling days up to now with the seven
+days immediately before them. `--since` sets the current window's length or
+start. `--until YYYY-MM-DD` sets an exclusive end at midnight UTC. The
+example above compares January 1–7 with January 8–14. A single scan assigns
+each session by its start time, including all its calls. Sessions that span
+a boundary stay together. Undated sessions are counted separately and
+excluded. Active sessions can still grow when you repeat the scan.
+
+Read **change** as current minus previous. Compare errors and repeated
+shell failures per 1,000 completed calls and confirmed repeats per 1,000
+usable results. A missing denominator gives `n/a` (`null` in JSON). Check
+the mix of agents, tasks and output coverage before attributing a change
+to a fix. Repeated tokens, recorded time and estimated input cost use the
+same assumptions as `waste` below.
+
+Per-source rule counts show how many sessions match each recommendation
+rule before cross-session thresholds and ranking. This keeps a rare
+recurrence visible after a fix. Per-session thresholds still apply.
+Use `--repeat-limit` to change the consecutive-read threshold.
+
+Both commands default to all six sources. Select one with `--source`
+when using `--root`. They support `--project`, `--with-archive`,
+`--top-level` and `--json`. Neither report includes session IDs, project
+names, model IDs or transcript text. The comparison JSON has `previous`,
+`current`, `delta` and per-source results in `sources`. Check `partial`
+before automating comparisons.
 
 ### Waste estimates
 
@@ -164,7 +228,7 @@ therefore appear below a smaller recurring problem.
 | Recheck on next use | An affected source has no recent sessions with calls. There is too little activity to judge the fix. |
 | No change | No qualifying recurrence despite recent activity on every affected source. Save the proposed action for a recurrence. |
 
-Pi remains the default. Both `recommend` and `waste` accept `--source all`.
+Pi remains the default for `recommend` and `waste`. Both accept `--source all`.
 They scan the installed sources in turn and report coverage
 for all six. Missing installations are normal. `--with-archive` adds available
 Pi and Codex archives and archived OpenCode sessions. `--top-level` keeps
@@ -286,7 +350,7 @@ outside this scanner.
   missing or ambiguous selection, or no matching sessions. Coverage counters
   disclose gaps in the recorded telemetry even on success. A combined
   `recommend` or `waste` scan reports empty sources and succeeds when no history
-  is available.
+  is available. `doctor` and `compare` also report empty selections successfully.
 
 ## How GitHub Copilot CLI is counted
 

@@ -49,6 +49,7 @@ priv fn direct_record(mut p: Parser, obj: std.json.DocNode, event: std.json.DocN
         if direct_exit(field_text(event, "output")) is .Some(code) {
             p.state.direct.line = p.tracker.line
             p.state.direct.detail = p.tracker.detail
+            p.state.direct.measuring = p.tracker.measuring
             p.state.direct.advising = p.tracker.advising
             if code != 0 && p.tracker.advising {
                 shell_issue(mut p.state.direct, .Other, .Some(code), field_text(event, "output"))

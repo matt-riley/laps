@@ -34,7 +34,7 @@ priv fn scan_antigravity(opts: Options) -> History needs { std.sys.Fs } {
             if h.ids.contains(id) { h.duplicates += 1; continue }
             let parser = Parser {
                 agy: AgyState { active: true },
-                tracker: Tracker { measuring: estimates_enabled(opts), advising: opts.command == "recommend", detail: opts.command == "explain" && id.starts_with(opts.prefix) },
+                tracker: Tracker { measuring: estimates_enabled(opts), advising: signals_enabled(opts), detail: opts.command == "explain" && id.starts_with(opts.prefix) },
             }
             let .Ok(p) = try parse_file(path, opts, move parser) else { h.skipped += 1; continue }
             if !p.header { h.skipped += 1; continue }

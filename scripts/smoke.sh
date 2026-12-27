@@ -14,6 +14,13 @@ JSONL
 "$exe" analyse --root "$fixture" --json | jq -e '.totals.calls == 2 and .totals.rereads == 1'
 "$exe" simulate --root "$fixture" --read-limit 2 --json | jq -e '.thresholds[0].runs == 1'
 "$exe" explain synth --root "$fixture" --json | jq -e '.detail.events[1].previous_line == 2'
+"$exe" doctor --source pi --root "$fixture" --json | jq -e '
+  (.sources | length) == 1 and .sources[0].status == "limited" and
+  .sources[0].metrics.calls == 2 and .sources[0].metrics.nested == 2 and
+  .sources[0].metrics.candidates == 2 and .sources[0].metrics.usable == 0 and
+  .sources[0].metrics.rereads == 1 and .sources[0].metrics.comparable == 0 and
+  .sources[0].metrics.repeats == 0 and .sources[0].metrics.scenario_usd == null and
+  (tostring | test("synthetic|example|/tmp") | not)'
 
 mkdir -p "$fixture/codex/sessions" "$fixture/codex/archived_sessions"
 cat > "$fixture/codex/archived_sessions/thread.jsonl" <<'JSONL'
@@ -109,6 +116,21 @@ JSONL
 "$exe" simulate --source copilot --top-level --read-limit 2 --json | jq -e '.totals.calls == 2 and .thresholds[0].with_rereads == 1'
 "$exe" explain copilot-demo --source github-copilot --json | jq -e '.detail.events[1].previous_line == 3 and (tostring | test("private|hidden|secret") | not)'
 
+HOME="$fixture" "$exe" doctor --with-archive --json | jq -e '
+  (.sources | length) == 6 and .partial == false and
+  .sources[0].status == "no_history" and
+  .sources[1].metrics.candidates == 2 and .sources[1].metrics.usable == 2 and
+  .sources[1].metrics.repeats == 1 and .sources[1].metrics.priced_repeats == 0 and
+  .sources[1].metrics.timed == 0 and
+  ([.sources[].metrics.repeats] | add) == 4 and
+  (tostring | test("private|secret|hidden|copilot-demo|thread") | not)'
+HOME="$fixture" "$exe" compare --until 2026-01-08 --with-archive --json | jq -e '
+  (.sources | length) == 6 and .partial == false and
+  .current.sessions > 0 and .previous.sessions == 0 and
+  .current.calls == ([.sources[].current.calls] | add) and
+  .current.repeats == ([.sources[].current.repeats] | add) and
+  .current.repeats > 0 and .current.scenario_usd > 0 and
+  (tostring | test("private|secret|hidden|copilot-demo|thread") | not)'
 # Existing fixtures include cross-result reads, a single-batch Claude pair
 # and an empty Pi installation in the temporary HOME.
 HOME="$fixture" "$exe" recommend --source all --with-archive --repeat-limit 2 --json | jq -e '
@@ -160,6 +182,10 @@ JSONL
   (tostring | test("private|secret|hidden") | not)'
 echo 'bad record' >> "$COPILOT_HOME/session-state/missing/events.jsonl"
 status=0
+"$exe" doctor --source copilot --json > "$fixture/doctor.json" || status=$?
+test "$status" = 1
+jq -e '.partial and .sources[0].status == "partial" and .sources[0].invalid == 1' "$fixture/doctor.json"
+status=0
 "$exe" recommend --source copilot --json > "$fixture/partial.json" || status=$?
 test "$status" = 1
 jq -e '.partial and .coverage[0].invalid == 1 and .matched == 1' "$fixture/partial.json"
@@ -198,3 +224,32 @@ sed 's/"type":"PLANNER_RESPONSE"/"type":"PLANNER_RESPONSE","model":"gemini-4-car
 HOME="$fixture" "$exe" waste --source agy --json | jq -e '
   .totals.repeats == 1 and .totals.rates[0].model == "gemini-4-carbon" and .totals.scenario_usd == 0.000008'
 "$exe" waste --source codex --root "$fixture/priced.jsonl" | grep -F 'USD 0.000010500 for 2/3 repeats'
+
+# Half-open UTC windows. The session at --until must not leak in.
+mkdir -p "$fixture/periods"
+cp "$fixture/session.jsonl" "$fixture/periods/before.jsonl"
+cat > "$fixture/periods/after.jsonl" <<'JSONL'
+{"type":"session","id":"sensitive","timestamp":"2026-01-08T00:00:00Z"}
+{"type":"message","message":{"role":"toolResult","toolName":"bash","isError":true,"content":"private"}}
+JSONL
+sed 's/sensitive/future/;s/01-08/01-15/' "$fixture/periods/after.jsonl" > "$fixture/periods/end.jsonl"
+echo '{"type":"session","id":"undated"}' > "$fixture/periods/unknown.jsonl"
+"$exe" compare --source pi --root "$fixture/periods" --until 2026-01-15 --json | jq -e '
+  .partial == false and .undated == 1 and (.sources | length) == 1 and
+  .previous.sessions == 1 and .current.sessions == 1 and
+  .previous.calls == 2 and .current.calls == 1 and .delta.calls == -1 and
+  .previous.errors_per_1000 == 0 and .current.errors_per_1000 == 1000 and
+  .delta.errors_per_1000 == 1000 and .delta.repeats_per_1000_usable == null and
+  (tostring | test("private|sensitive|synthetic|example") | not)'
+
+# Counts the affected sessions even below the cross-session recommendation threshold.
+sed 's/"content":"private"/"content":"zsh:1: command not found: tsc"/' "$fixture/periods/after.jsonl" > "$fixture/compiler.jsonl"
+"$exe" compare --source pi --root "$fixture/compiler.jsonl" --since 2026-01-08 --until 2026-01-15 --json | jq -e '
+  .previous.calls == 0 and .delta.errors_per_1000 == null and
+  .sources[0].rules == [{"rule":"missing_tsc","previous_sessions":0,"current_sessions":1}]'
+status=0
+"$exe" compare --source copilot --until 2026-01-15 --json > "$fixture/partial.json" || status=$?
+test "$status" = 1
+jq -e '.partial and .sources[0].invalid == 1 and .undated > 0' "$fixture/partial.json"
+"$exe" compare --source pi --root "$fixture/periods" --until 2025-01-01 | grep -F 'Insufficient activity'
+"$exe" doctor --source pi --root "$fixture/session.jsonl" | grep -F 'Zero confirmed repeats is inconclusive.'

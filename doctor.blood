@@ -1,0 +1,181 @@
+namespace laps
+
+// Count opportunities before testing for repeats. Same-line matches and
+// changed output are not waste, even when both results were usable.
+priv fn record_coverage(mut t: Tracker, key: str, text: str) {
+    let counts = t.data.output_coverage ?? OutputCoverage {}
+    counts.candidates += 1
+    if key.is_empty() { counts.no_key += 1 }
+    else if t.preview && !text.is_empty() { counts.previews += 1 }
+    else if text.is_empty() || (t.text_bytes ?? text.len()) == 0 { counts.unavailable += 1 }
+    else { counts.usable += 1 }
+    t.data.output_coverage = .Some(counts)
+}
+
+// Keep these reports aggregate-only. Do not serialize session labels, model
+// names or per-call examples from the underlying waste estimator.
+@derive(std.Json)
+priv struct Metrics {
+    sessions: u64 = 0, with_calls: u64 = 0, request_only: u64 = 0, undated: u64 = 0,
+    calls: u64 = 0, errors: u64 = 0, retries: u64 = 0,
+    errors_per_1000: Option<f64> = .None, retries_per_1000: Option<f64> = .None,
+    repeats_per_1000_usable: Option<f64> = .None,
+    candidates: u64 = 0, usable: u64 = 0, rereads: u64 = 0, comparable: u64 = 0,
+    no_key: u64 = 0, previews: u64 = 0, unavailable: u64 = 0,
+    nested: u64 = 0, opaque: u64 = 0, unfinished: u64 = 0, missing_args: u64 = 0,
+    unmatched: u64 = 0, unknown_exit: u64 = 0, previews_excluded: u64 = 0,
+    repeats: u64 = 0, estimated_tokens: u64 = 0, priced_repeats: u64 = 0,
+    scenario_usd: Option<f64> = .None, timed: u64 = 0, runtime_ms: u64 = 0,
+}
+
+priv struct Sample { counts: Metrics = Metrics {}, estimate: Estimate = Estimate {} }
+
+priv fn include_session(mut sample: Sample, s: Session) {
+    sample.counts.sessions += 1
+    if s.calls > 0 { sample.counts.with_calls += 1 }
+    else if s.has_requests { sample.counts.request_only += 1 }
+    if (try std.time.parse_rfc3339(s.started)).is_err() { sample.counts.undated += 1 }
+    sample.counts.calls += s.calls
+    sample.counts.errors += s.errors
+    sample.counts.retries += s.retries
+    if s.output_coverage is .Some(c) {
+        sample.counts.candidates += c.candidates
+        sample.counts.usable += c.usable
+        sample.counts.no_key += c.no_key
+        sample.counts.previews += c.previews
+        sample.counts.unavailable += c.unavailable
+    }
+    sample.counts.rereads += s.rereads
+    sample.counts.comparable += s.comparable
+    sample.counts.nested += s.nested
+    sample.counts.opaque += s.opaque
+    sample.counts.unfinished += s.unfinished
+    sample.counts.missing_args += s.missing_args
+    sample.counts.unmatched += s.claude.unmatched + s.antigravity.unmatched + s.copilot.unmatched
+    sample.counts.unknown_exit += s.antigravity.unknown_exit + s.copilot.unknown_exit + s.opencode.unknown_exit
+    for d in s.duplicates {
+        if d.preview { sample.counts.previews_excluded += 1; continue }
+        tally_duplicate(mut sample.estimate, d, d.quote)
+    }
+}
+
+priv fn metrics(move sample: Sample, opts: Options) -> Metrics {
+    price(mut sample.estimate, opts)
+    let m = move sample.counts
+    m.repeats = sample.estimate.repeats
+    m.errors_per_1000 = per_thousand(m.errors, m.calls)
+    m.retries_per_1000 = per_thousand(m.retries, m.calls)
+    m.repeats_per_1000_usable = per_thousand(m.repeats, m.usable)
+    m.timed = sample.estimate.timed
+    m.runtime_ms = sample.estimate.runtime_ms
+    m.estimated_tokens = sample.estimate.estimated_tokens
+    m.priced_repeats = sample.estimate.priced_repeats
+    m.scenario_usd = sample.estimate.scenario_usd
+    move m
+}
+
+@derive(std.Json)
+priv struct Diagnosis {
+    source: str, status: str, files: u64, skipped: u64, filtered: u64, duplicates: u64, invalid: u64,
+    metrics: Metrics, notes: Vec<str> = [],
+}
+
+@derive(std.Json)
+priv struct Doctor {
+    partial: bool = false, sources: Vec<Diagnosis> = [],
+}
+
+priv fn health(h: History, m: Metrics, invalid: u64) -> str {
+    if h.skipped > 0 || invalid > 0 { return "partial" }
+    if h.files == 0 { return "no_history" }
+    if m.sessions == 0 { return "no_matches" }
+    if m.calls == 0 { return "no_calls" }
+    if m.undated > 0 || m.usable < m.candidates || m.nested > 0 || m.opaque > 0 || m.missing_args > 0 ||
+        m.unfinished > 0 || m.unmatched > 0 || m.unknown_exit > 0 || m.request_only > 0 ||
+        m.timed < m.repeats || m.priced_repeats < m.repeats || m.previews_excluded > 0 { return "limited" }
+    if m.candidates == 0 { return "no_candidates" }
+    "observed"
+}
+
+priv fn inspect_history(h: History, opts: Options) -> Diagnosis {
+    let sample = Sample {}
+    let invalid = 0u64
+    for s in h.sessions {
+        include_session(mut sample, s)
+        invalid += s.invalid
+    }
+    let m = metrics(move sample, opts)
+    let notes: Vec<str> = []
+    if h.skipped + invalid > 0 { notes.push("Check unreadable inputs or malformed records before relying on totals.") }
+    if h.files == 0 && h.skipped == 0 { notes.push("No history found. Check --source and --root if expected.") }
+    if m.sessions == 0 && h.files > 0 {
+        if h.filtered > 0 { notes.push("No matching sessions. Check filters and archive settings.") }
+        else { notes.push("No sessions found in the scanned inputs.") }
+    }
+    if m.undated > 0 { notes.push("${m.undated} sessions without a valid start cannot be compared by date.") }
+    if m.request_only > 0 { notes.push("${m.request_only} sessions have requests without recorded completions.") }
+    if m.nested > 0 || m.opaque > 0 {
+        notes.push("Codemode  ·  ${m.nested} nested calls lack individual output, ${m.opaque} opaque wrappers. Use direct tool results to measure repeats.")
+    }
+    if m.missing_args + m.unknown_exit + m.unmatched + m.unfinished > 0 {
+        notes.push("All tools  ·  ${m.missing_args} missing keys, ${m.unknown_exit} unknown exits, ${m.unmatched} unmatched results, ${m.unfinished} unfinished calls.")
+    }
+    if m.candidates > 0 && m.usable == 0 { notes.push("No usable results. Zero confirmed repeats is inconclusive.") }
+    if m.usable < m.candidates {
+        notes.push("Excluded from usable output  ·  ${plural(m.no_key, "missing key")}, ${m.unavailable} empty or unavailable, ${plural(m.previews, "preview")}.")
+    }
+    if m.previews_excluded > 0 { notes.push("${m.previews_excluded} matching previews excluded from estimates.") }
+    if m.timed < m.repeats { notes.push("Recorded tool time covers only repeats with durations.") }
+    if m.priced_repeats < m.repeats { notes.push("Missing model rates. Use laps waste to inspect unpriced output.") }
+    Diagnosis {
+        source: opts.source.clone(), status: health(h, m, invalid), files: h.files, skipped: h.skipped,
+        filtered: h.filtered, duplicates: h.duplicates, invalid, metrics: move m, notes,
+    }
+}
+
+priv fn print_doctor(report: Doctor, json: bool) -> str {
+    if json { return "${std.json.encode(report)}\n" }
+    let out = "laps  /  doctor  ·  local history coverage\n"
+    for d in report.sources {
+        let m = d.metrics
+        out.push("\n${source_name(d.source)}  ·  ${d.status}  ·  ${m.with_calls}/${m.sessions} sessions with calls  ·  ${m.calls} calls\n")
+        out.push("  Inputs  ${d.files} scanned  ·  ${d.filtered} filtered  ·  ${d.duplicates} duplicates  ·  ${d.skipped} skipped  ·  ${d.invalid} invalid records\n")
+        if m.calls > 0 {
+            out.push("  Usable output  ${m.usable}/${m.candidates} successful reads and shell calls")
+            if m.rereads > 0 { out.push("  ·  ${m.comparable}/${m.rereads} rereads with comparable content") }
+            out.push("\n  Confirmed repeats  ${m.repeats}")
+            if m.repeats > 0 { out.push("  ·  ${m.timed}/${m.repeats} timed  ·  ${m.priced_repeats}/${m.repeats} priced") }
+            out.push("\n")
+        }
+        for note in d.notes { out.push("  $note\n") }
+    }
+    out.push("\nCoverage describes recorded evidence. Repeats can be intentional.\n")
+    move out
+}
+
+priv fn overview_reports(opts: Options) -> u8
+    needs { std.sys.Env, std.sys.Fs, LocalSqlite, std.sys.Stdio } fails { std.sys.IoError, Usage } {
+    let report = Doctor {}
+    let periods = Windows {}
+    for name in SOURCES {
+        if opts.source != "all" && opts.source != name { continue }
+        let local = source_options(opts, name)
+        let h = if opts.source == "all" || (local.roots.is_empty() && !local.archive) {
+            installed_history(mut local)
+        } else {
+            default_roots(mut local, false)?
+            if name == "opencode" { scan_opencode(local) } else { scan(local) }
+        }
+        if opts.command == "compare" {
+            compare_source(mut periods, h, local)
+            continue
+        }
+        let d = inspect_history(h, local)
+        if d.status == "partial" { report.partial = true }
+        report.sources.push(move d)
+    }
+    if opts.command == "compare" { return show_comparison(move periods, opts)? }
+    std.sys.Stdio.write_out(print_doctor(report, opts.json))?
+    if report.partial { return 1 }
+    0
+}

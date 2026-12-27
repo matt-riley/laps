@@ -53,6 +53,7 @@ priv fn shell_command(mut t: Tracker, name: str, key: str, failed: bool, output:
 // observing it. A command with no comparable text still breaks a match.
 priv fn compare_shell(mut t: Tracker, name: str, key: str, failed: bool, output: str, check: Check) -> Rerun {
     let repeat = Rerun {}
+    if t.measuring && !failed { record_coverage(mut t, key, output) }
     if key.is_empty() { t.recent.clear(); return repeat }
     while !t.recent.is_empty() && t.data.calls - t.recent[0].index > 10 {
         let _ = t.recent.try_remove(0)

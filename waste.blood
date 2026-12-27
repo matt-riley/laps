@@ -33,6 +33,10 @@ priv fn pi_usage(m: std.json.DocNode, blocks: std.json.DocNode) -> PiUsage {
 priv fn pi_shell_text(m: std.json.DocNode) -> str {
     if m.get("details") is .Some(d) && (d.get("truncation").is_some() || d.get("fullOutputPath").is_some()) { return "" }
     let .Some(body) = m.get("content") else { return "" }
+    pi_result_text(body)
+}
+
+priv fn pi_result_text(body: std.json.DocNode) -> str {
     let text = ""
     if body.is_array() {
         let it = body.elems()

@@ -1,0 +1,65 @@
+namespace laps
+
+test "doctor distinguishes empty text, previews and usable shell reads without double counting" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("/sample.jsonl", """
+{"type":"session_meta","payload":{"id":"private","timestamp":"2026-01-08T00:00:00Z"}}
+{"type":"turn_context","payload":{"model":"gpt-5.4"}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","command":["cat","hidden"],"cwd":"/private","parsed_cmd":[{"type":"read"}],"exit_code":0,"aggregated_output":"text"}}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","command":["cat","hidden"],"cwd":"/private","parsed_cmd":[{"type":"read"}],"exit_code":0,"aggregated_output":"text","duration":{"secs":2}}}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","command":["cat","hidden"],"cwd":"/private","exit_code":0,"aggregated_output":"text","truncated":true}}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","command":["silent"],"cwd":"/private","exit_code":0}}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","exit_code":0,"aggregated_output":"no key"}}}
+""")?
+        let opts = options(["doctor", "--source", "codex", "--root", "/sample.jsonl"], 0)?
+        let d = inspect_history(scan(opts), opts)
+        assert d.status == "limited" && d.metrics.calls == 5 && d.metrics.candidates == 5
+        assert d.metrics.usable == 2 && d.metrics.previews_excluded == 1
+        assert d.metrics.repeats == 1 && d.metrics.estimated_tokens == 1
+        assert d.metrics.timed == 1 && d.metrics.runtime_ms == 2000
+        assert d.metrics.priced_repeats == 1 && (d.metrics.scenario_usd ?? -1.0) == 0.0000025
+        let out = print_doctor(Doctor { sources: [move d] }, false)
+        assert !out.contains("hidden") && !out.contains("private")
+        assert out.contains("1 missing key") && out.contains("1 empty or unavailable") && out.contains("1 preview")
+    }
+}
+
+test "compare rolls seven days from one clock and rejects unsupported filters" {
+    let now = std.time.parse_rfc3339("2026-06-22T01:02:03Z")?
+    let opts = options(["compare"], now.ns)?
+    assert opts.source == "all"
+    assert opts.cutoff == std.time.parse_rfc3339("2026-06-08T01:02:03Z")?.ns
+    assert opts.compare_start == std.time.parse_rfc3339("2026-06-15T01:02:03Z")?.ns
+    assert opts.compare_end == now.ns
+    assert (try options(["compare", "--since", "0d"], now.ns)).is_err()
+    assert (try options(["compare", "--since", "2026-01-08", "--until", "2026-01-08"], now.ns)).is_err()
+    assert (try options(["compare", "--until", "2d"], now.ns)).is_err()
+    assert (try options(["doctor", "--until", "2026-01-01"], now.ns)).is_err()
+    assert (try options(["doctor", "--root", "/private"], now.ns)).is_err()
+    assert (try options(["compare", "--source", "all", "--root", "/private"], now.ns)).is_err()
+    assert (try options(["compare", "--top", "1"], now.ns)).is_err()
+    assert (try options(["analyse", "--source", "all"], now.ns)).is_err()
+}
+
+test "compare filters before aggregation, deduplicates, and keeps empty rates unknown" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("/one.jsonl", """
+{"type":"session","id":"one","timestamp":"2026-01-07T19:00:00-05:00","cwd":"/private/sample"}
+{"type":"message","message":{"role":"toolResult","toolName":"bash","isError":true,"content":[{"type":"text","text":"tsc: command not found"}]}}
+""")?
+        std.sys.write_text("/other.jsonl", """
+{"type":"session","id":"two","timestamp":"2026-01-05T00:00:00Z","cwd":"/private/other"}
+""")?
+        let opts = options(["compare", "--project", "sample", "--until", "2026-01-15", "--source", "pi",
+            "--root", "/one.jsonl", "--root", "/one.jsonl", "--root", "/other.jsonl"], 0)?
+        let windows = Windows {}
+        compare_source(mut windows, scan(opts), opts)
+        let r = comparison(move windows, opts)
+        assert r.sources.len() == 1 && r.sources[0].duplicates == 1 && r.sources[0].filtered == 1
+        assert r.previous.sessions == 0 && r.previous.errors_per_1000.is_none()
+        assert r.current.calls == 1 && r.current.errors == 1 && r.delta.errors_per_1000.is_none()
+        assert r.sources[0].rules.len() == 1 && r.sources[0].rules[0].rule == "missing_tsc"
+        assert print_comparison(r, false).contains("Insufficient activity")
+        assert !print_comparison(r, true).contains("private")
+    }
+}

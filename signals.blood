@@ -1,6 +1,6 @@
 namespace laps
 
-// Only recommend collects these counters. Keep a bounded set of fixed
+// Recommend and compare collect these counters. Keep a bounded set of fixed
 // categories and source coordinates. Never move transcript text into a rule.
 @derive(std.Json)
 priv struct Signal {
