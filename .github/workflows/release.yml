@@ -6,6 +6,11 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      release_sha:
+        description: "Expected draft commit for a tag rebuild. Leave blank for normal CI."
+        required: false
+        type: string
 
 concurrency:
   group: ${{ github.workflow }}:${{ github.ref }}
@@ -38,6 +43,9 @@ jobs:
       - uses: jdx/mise-action@08ae2a091c038e1e05ec6f5115dc5c69d5a2a6b8 # v5
         with:
           github_token: ${{ github.token }}
+      - name: Test release publishing offline
+        if: matrix.target == 'linux_amd64'
+        run: bash scripts/test-publish.sh
       - name: Check and test
         if: matrix.target != 'darwin_amd64'
         run: |
@@ -98,43 +106,39 @@ jobs:
       contents: write
       issues: write
       pull-requests: write
-    uses: matt-riley/matt-riley-ci/.github/workflows/release-please.yml@b5ba1a0ee1fb7da54986b56459115f478600bbfa # v4.3.1
+    uses: matt-riley/matt-riley-ci/.github/workflows/release-please.yml@b5ba1a0ee1fb7da54986b56459115f478600bbfa # v4.3.2
     with:
       config-file: release-please-config.json
       manifest-file: .release-please-manifest.json
 
   publish:
-    needs: release-please
-    if: needs.release-please.outputs.release_created == 'true'
+    needs: [intel, release-please]
+    # Tag rebuilds deliberately skip Release Please. Still require this run's
+    # full matrix and Intel smoke test before using any of its artifacts.
+    if: >-
+      !cancelled() && needs.intel.result == 'success' &&
+      ((needs.release-please.result == 'success' && needs.release-please.outputs.release_created == 'true') ||
+       (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/tags/v') && inputs.release_sha != ''))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
       actions: write
-    env:
-      GH_TOKEN: ${{ github.token }}
-      TAG: ${{ needs.release-please.outputs.tag_name }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/publish.sh
+          sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: laps-*
           merge-multiple: true
           path: dist
-      - name: Verify tag and publish all four archives
+      - name: Publish matching archives or rebuild at the release tag
         working-directory: dist
-        run: |
-          set -euo pipefail
-          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)" = "$GITHUB_SHA"
-          test "$(gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = true
-          version="$(gh api "repos/$GITHUB_REPOSITORY/contents/version.txt?ref=$TAG" -H 'Accept: application/vnd.github.raw+json')"
-          test "v$version" = "$TAG"
-          for file in laps_{darwin,linux}_{amd64,arm64}.tar.gz; do
-            test -s "$file"
-            tar -tzf "$file" laps
-          done
-          sha256sum ./*.tar.gz > checksums.txt
-          gh release upload "$TAG" -R "$GITHUB_REPOSITORY" ./*.tar.gz checksums.txt --clobber
-          gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --draft=false
-      # Publications via GITHUB_TOKEN do not start a release-event workflow.
-      - name: Run the tap publisher at the published tag
-        run: gh workflow run homebrew.yml --repo "$GITHUB_REPOSITORY" --ref "$TAG"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release-please.outputs.tag_name || github.ref_name }}
+          RELEASE_SHA: ${{ inputs.release_sha }}
+        run: bash ../scripts/publish.sh
