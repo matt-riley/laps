@@ -74,3 +74,36 @@ test "a burst in one batch is distinct from repeated decisions" {
     assert stats.runs == 0
     assert stats.single_batch == 1
 }
+
+test "limited rankings preserve counts, tie breaks and stable same-line order" {
+    let sessions: Vec<Session> = [
+        Session { id: "z", runs: [Run { count: 10, repeats: 2, first: 1 }],
+            sequences: [Sequence { count: 4, batches: 2, first: 1 }] },
+        Session { id: "a", project: "demo", started: "2026-01-02T00:00:00Z",
+            runs: [
+                Run { count: 10, repeats: 2, first: 8 },
+                Run { count: 10, repeats: 2, first: 3, next_tool: "edit" },
+                Run { count: 10, repeats: 2, first: 3, next_tool: "write" },
+                Run { count: 9, repeats: 5, first: 12 },
+                Run { count: 11, first: 20 },
+            ],
+            sequences: [
+                Sequence { count: 4, batches: 2, first: 8 },
+                Sequence { count: 4, batches: 2, first: 3 },
+                Sequence { count: 6, batches: 2, first: 12 },
+                Sequence { count: 8, batches: 1, first: 20 },
+            ] },
+    ]
+    let longest = hits(sessions, 2, false)
+    assert longest.len() == 2 && longest[0].run.count == 11
+    assert longest[1].id == "a" && longest[1].run.next_tool == "edit"
+    assert longest[1].project == "demo" && longest[1].date == "2026-01-02"
+    let repeated = hits(sessions, 3, true)
+    assert repeated.len() == 3 && repeated[0].run.repeats == 5
+    assert repeated[1].run.next_tool == "edit" && repeated[2].run.next_tool == "write"
+    assert hits(sessions, std.u64.MAX, true).len() == 5
+    let consecutive = repetition(sessions, 3, 2)
+    assert consecutive.sessions == 2 && consecutive.runs == 4 && consecutive.single_batch == 1
+    assert consecutive.examples.len() == 2 && consecutive.examples[0].sequence.count == 6
+    assert consecutive.examples[1].id == "a" && consecutive.examples[1].sequence.first == 3
+}
