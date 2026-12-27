@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.9](https://github.com/matt-riley/laps/compare/v0.1.8...v0.1.9) (2026-12-27)
+
+
+### Features
+
+* price repeated tool results by model and recorded input rates ([13e1a57](https://github.com/matt-riley/laps/commit/13e1a57999a575abbd18319170966996e23ae586))
+
 ## [0.1.8](https://github.com/matt-riley/laps/compare/v0.1.7...v0.1.8) (2026-12-26)
 
 
