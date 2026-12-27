@@ -38,6 +38,13 @@ priv fn invalid(mut t: Tracker) {
     boundary(mut t, "gap")
 }
 
+// Neither a gap nor a change of branch can safely carry a request key
+// forward. Keep the coverage count once, then release pending arguments.
+priv fn finish_pending(mut p: Parser) {
+    p.tracker.data.unfinished += p.pending.len()
+    p.pending.clear()
+}
+
 priv fn parser_gap(mut p: Parser) {
     if p.copilot.active { copilot_reset(mut p.copilot, "gap") }
     if p.agy.active { agy_flush(mut p) }
@@ -45,8 +52,8 @@ priv fn parser_gap(mut p: Parser) {
         p.state.model = ""
         boundary(mut p.state.direct, "gap")
         p.pending.clear()
-    }
-    if p.claude.active { claude_clear(mut p) }
+    } else if p.claude.active { claude_clear(mut p) }
+    else { finish_pending(mut p) }
     invalid(mut p.tracker)
 }
 
@@ -67,7 +74,8 @@ priv fn consume(mut p: Parser, mut doc: std.json.Doc, bytes: [u8]) {
 priv fn complete(move p: Parser) -> Session {
     if p.agy.active { agy_flush(mut p) }
     if p.claude.active { claude_clear(mut p) }
-    if p.codex { use_direct(mut p) }
+    else if p.codex { use_direct(mut p) }
+    else { finish_pending(mut p) }
     boundary(mut p.tracker, "end")
     move p.tracker.data
 }

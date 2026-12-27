@@ -5,7 +5,7 @@ priv fn record_coverage(mut t: Tracker, key: str, text: str) {
     let counts = t.data.output_coverage ?? OutputCoverage {}
     counts.candidates += 1
     if key.is_empty() { counts.no_key += 1 }
-    else if t.preview && !text.is_empty() { counts.previews += 1 }
+    else if t.preview { counts.previews += 1 }
     else if text.is_empty() || (t.text_bytes ?? text.len()) == 0 { counts.unavailable += 1 }
     else { counts.usable += 1 }
     t.data.output_coverage = .Some(counts)
@@ -23,7 +23,7 @@ priv struct Metrics {
     repeats_per_1000_usable: Option<f64> = .None,
     candidates: u64 = 0, usable: u64 = 0, rereads: u64 = 0, comparable: u64 = 0,
     no_key: u64 = 0, previews: u64 = 0, unavailable: u64 = 0,
-    nested: u64 = 0, opaque: u64 = 0, unfinished: u64 = 0, missing_args: u64 = 0,
+    nested: u64 = 0, opaque: u64 = 0, incomplete: u64 = 0, unfinished: u64 = 0, missing_args: u64 = 0,
     unmatched: u64 = 0, unknown_exit: u64 = 0, previews_excluded: u64 = 0,
     repeats: u64 = 0, estimated_tokens: u64 = 0, priced_repeats: u64 = 0,
     scenario_usd: Option<f64> = .None, timed: u64 = 0, runtime_ms: u64 = 0,
@@ -34,7 +34,7 @@ priv struct Sample { counts: Metrics = Metrics {}, estimate: Estimate = Estimate
 priv fn include_session(mut sample: Sample, s: Session) {
     sample.counts.sessions += 1
     if s.calls > 0 { sample.counts.with_calls += 1 }
-    else if s.has_requests { sample.counts.request_only += 1 }
+    else if s.has_requests && s.results == 0 { sample.counts.request_only += 1 }
     if (try std.time.parse_rfc3339(s.started)).is_err() { sample.counts.undated += 1 }
     sample.counts.calls += s.calls
     sample.counts.errors += s.errors
@@ -51,6 +51,7 @@ priv fn include_session(mut sample: Sample, s: Session) {
     sample.counts.nested += s.nested
     merge_nested(mut sample.counts.pi_nested, s.pi_nested)
     sample.counts.opaque += s.opaque
+    sample.counts.incomplete += s.incomplete
     sample.counts.unfinished += s.unfinished
     sample.counts.missing_args += s.missing_args
     sample.counts.unmatched += s.claude.unmatched + s.antigravity.unmatched + s.copilot.unmatched
@@ -92,7 +93,7 @@ priv fn health(h: History, m: Metrics, invalid: u64) -> str {
     if h.files == 0 { return "no_history" }
     if m.sessions == 0 { return "no_matches" }
     if m.calls == 0 { return "no_calls" }
-    if m.undated > 0 || m.usable < m.candidates || m.opaque > 0 || m.missing_args > 0 ||
+    if m.undated > 0 || m.usable < m.candidates || m.opaque > 0 || m.incomplete > 0 || m.missing_args > 0 ||
         m.unfinished > 0 || m.unmatched > 0 || m.unknown_exit > 0 || m.request_only > 0 ||
         m.timed < m.repeats || m.priced_repeats < m.repeats || m.previews_excluded > 0 { return "limited" }
     if m.candidates == 0 { return "no_candidates" }
@@ -123,6 +124,7 @@ priv fn inspect_history(h: History, opts: Options) -> Diagnosis {
         }
     }
     if m.opaque > 0 { notes.push("Skipped ${plural(m.opaque, "opaque wrapper")} without a child list.") }
+    if m.incomplete > 0 { notes.push("${plural(m.incomplete, "incomplete Codemode block")}. Only recorded children are counted.") }
     if m.missing_args + m.unknown_exit + m.unmatched + m.unfinished > 0 {
         notes.push("All tools  ·  ${plural(m.missing_args, "missing key")}, ${plural(m.unknown_exit, "unknown exit")}, ${plural(m.unmatched, "unmatched result")}, ${plural(m.unfinished, "unfinished call")}.")
     }

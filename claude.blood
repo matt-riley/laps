@@ -17,8 +17,7 @@ priv fn flag_value(obj: std.json.DocNode, key: str) -> bool {
 }
 
 priv fn claude_clear(mut p: Parser) {
-    p.tracker.data.unfinished += p.pending.len()
-    p.pending.clear()
+    finish_pending(mut p)
     reset_failures(mut p.tracker)
 }
 

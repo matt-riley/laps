@@ -80,3 +80,81 @@ test "a missing direct request is counted without guessing a duplicate" {
     assert s.missing_args == 2
     assert s.rereads == 0
 }
+
+test "Pi counts pending requests once across gaps, branch changes and end of file" {
+    let s = sample("""
+{"type":"session","id":"abc"}
+{"type":"message","id":"a","message":{"role":"assistant","content":[{"type":"toolCall","id":"1","name":"read","arguments":{"path":"sample"}}]}}
+bad record
+{"type":"message","id":"b","message":{"role":"toolResult","toolName":"read","toolCallId":"1","content":"abc"}}
+{"type":"message","id":"c","message":{"role":"assistant","content":[{"type":"toolCall","id":"2","name":"read","arguments":{"path":"sample"}}]}}
+{"type":"message","id":"d","message":{"role":"toolResult","toolName":"read","toolCallId":"2","content":"abc"}}
+{"type":"message","id":"e","message":{"role":"assistant","content":[{"type":"toolCall","id":"3","name":"codemode"}]}}
+{"type":"message","id":"f","parentId":"d","message":{"role":"assistant","content":[{"type":"toolCall","id":"4","name":"ls"}]}}
+""")
+    assert s.invalid == 1 && s.branches == 1 && s.unfinished == 3
+    assert s.calls == 2 && s.missing_args == 1 && s.rereads == 0
+}
+
+test "doctor reports Pi requests without results and incomplete Codemode blocks" {
+    let s = sample("""
+{"type":"session","id":"abc","timestamp":"2026-01-01T00:00:00Z"}
+{"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","id":"1","name":"ls"},{"type":"toolCall","id":"2","name":"bash"}]}}
+""")
+    let opts = Options { command: "doctor" }
+    let h = History { files: 1, sessions: [move s] }
+    assert total(h).request_only == 1
+    let d = inspect_history(h, opts)
+    assert d.status == "no_calls" && d.metrics.request_only == 1 && d.metrics.unfinished == 2
+    let known = sample("""
+{"type":"session","id":"example","timestamp":"2026-01-01T00:00:00Z"}
+{"type":"message","message":{"role":"toolResult","toolName":"codemode","nestedCalls":{"complete":false,"calls":[{"name":"ls","status":"ok"}]}}}
+""")
+    let limited = inspect_history(History { files: 1, sessions: [move known] }, opts)
+    assert limited.status == "limited" && limited.metrics.calls == 1
+    assert print_doctor(Doctor { sources: [move limited] }, false).contains("1 incomplete Codemode")
+}
+
+test "completed Codemode wrappers without child calls are not request-only sessions" {
+    for extra in ["", r#","nestedCalls":{"complete":true,"calls":[]}"#] {
+        let s = sample("""
+{"type":"session","id":"abc","timestamp":"2026-01-01T00:00:00Z"}
+{"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","id":"1","name":"codemode"}]}}
+{"type":"message","message":{"role":"toolResult","toolName":"codemode","toolCallId":"1"$extra}}
+""")
+        assert s.results == 1 && s.calls == 0 && s.unfinished == 0
+        let h = History { files: 1, sessions: [move s] }
+        assert total(h).request_only == 0
+        let d = inspect_history(h, Options { command: "doctor" })
+        assert d.metrics.request_only == 0
+        let text = print_doctor(Doctor { sources: [move d] }, false)
+        assert !text.contains("Requests without recorded completions")
+        assert text.contains("Skipped 1 opaque wrapper") == extra.is_empty()
+    }
+}
+
+test "Pi previews stay out of estimates and explicit untruncated results stay usable" {
+    for name in ["read", "bash"] {
+        let p = Parser { tracker: Tracker { measuring: true }, header: true }
+        let request = std.json.Doc.parse("""
+{"content":[{"type":"toolCall","name":"$name","id":"a","arguments":{"path":"sample","command":"sample"}}]}
+""")?
+        for details in [r#"{"truncated":true}"#, r#"{"fullOutputPath":"private"}"#,
+            r#"{"truncation":{"truncated":true}}"#, r#"{"truncation":{"truncated":false}}"#, "{}"] {
+            let response = std.json.Doc.parse("""
+{"toolName":"$name","toolCallId":"a","content":"data","details":$details}
+""")?
+            p.tracker.line += 1
+            remember(mut p, request.root())
+            result(mut p, response.root())
+        }
+        let h = History { files: 1, sessions: [complete(move p)] }
+        let d = inspect_history(h, Options { command: "doctor" })
+        assert d.metrics.candidates == 5 && d.metrics.usable == 2 && d.metrics.previews == 3
+        assert d.metrics.repeats == 1 && d.metrics.unfinished == 0
+        let r = waste_report(Options {})
+        measure(mut r, h, Options {})
+        assert r.totals.repeats == 1 && r.totals.bytes == 4 && r.top[0].previous_line == 4
+        assert !print_waste(r, true).contains("private")
+    }
+}
