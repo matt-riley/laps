@@ -79,13 +79,16 @@ priv fn codex_runtime(event: std.json.DocNode, item: std.json.DocNode) -> i64 {
 
 @derive(std.Json)
 priv struct Duplicate {
+    @std.Json(omit_empty)
+    sequence: Option<u64> = .None,
     quote: InputRate, index: u64, previous_line: u64, line: u64, read: bool, github: bool,
     preview: bool, bytes: u64, runtime_ms: i64, adjacent_ms: i64, usage: PiUsage,
 }
 
 // A Codex read can also match the shell rerun window. Keep the read match
 // and count only one duplicate for this completion.
-priv fn duplicate(mut t: Tracker, read: bool, github: bool, previous: u64, index: u64, time_ms: i64, bytes: u64, previous_preview: bool) {
+priv fn duplicate(mut t: Tracker, read: bool, github: bool, previous: u64, index: u64, time_ms: i64, bytes: u64, previous_preview: bool,
+    sequence: Option<u64> = .None) {
     if !t.measuring || (previous == t.line && t.pi_scope.is_empty()) || bytes == 0 { return }
     let size = t.data.duplicates.len()
     if size > 0 && t.data.duplicates[size - 1].index == t.data.calls { return }
@@ -96,7 +99,7 @@ priv fn duplicate(mut t: Tracker, read: bool, github: bool, previous: u64, index
     }
     let gap = interval_ms(time_ms, t.time_ms)
     t.data.duplicates.push(Duplicate {
-        quote: t.quote.clone(), index: t.data.calls, previous_line: previous, line: t.line, read, github,
+        sequence, quote: t.quote.clone(), index: t.data.calls, previous_line: previous, line: t.line, read, github,
         preview: t.preview || previous_preview, bytes, runtime_ms: t.runtime_ms, usage: t.usage,
         adjacent_ms: if t.pi_scope.is_empty() && t.data.calls == index + 1 && gap <= 60000 { gap } else { -1i64 },
     })

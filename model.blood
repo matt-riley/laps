@@ -179,7 +179,10 @@ priv fn observe(mut t: Tracker, name: str, key: str, error: bool, nested: bool, 
     }
     if t.measuring && action == "same output" {
         let bytes = t.text_bytes ?? content.len()
-        duplicate(mut t, true, false, prior, index, prior_ms, bytes, prior_preview)
+        // A second consecutive read guarantees this chain will be appended
+        // by end_sequence. An interleaved reread is outside the chain.
+        let sequence: Option<u64> = if t.advising && t.previous_key == key { .Some(t.data.sequences.len()) } else { .None }
+        duplicate(mut t, true, false, prior, index, prior_ms, bytes, prior_preview, sequence)
     }
     if name == "read" && !error && !key.is_empty() {
         consecutive(mut t, key, action == "same output")
