@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.12](https://github.com/matt-riley/laps/compare/v0.1.11...v0.1.12) (2026-12-27)
+
+
+### Performance Improvements
+
+* scan session logs in parallel ([#15](https://github.com/matt-riley/laps/issues/15)) ([25320cf](https://github.com/matt-riley/laps/commit/25320cf4327b9f64bb8be742d91ab264beaf2daa))
+
 ## [0.1.11](https://github.com/matt-riley/laps/compare/v0.1.10...v0.1.11) (2026-12-27)
 
 
