@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.1.10](https://github.com/matt-riley/laps/compare/v0.1.9...v0.1.10) (2026-12-27)
+
+
+### Features
+
+* diagnose tool output coverage and compare session history across periods ([1f6a79c](https://github.com/matt-riley/laps/commit/1f6a79c76d200150ed7c17e3e6e48093701b0e91))
+
+
+### Bug Fixes
+
+* use singular labels for single gaps in coverage reports ([3e5e3d0](https://github.com/matt-riley/laps/commit/3e5e3d0d253d8281149d28a441c69cbb18b298fe))
+
 ## [0.1.9](https://github.com/matt-riley/laps/compare/v0.1.8...v0.1.9) (2026-12-27)
 
 
