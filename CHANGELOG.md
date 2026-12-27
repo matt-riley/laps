@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.11](https://github.com/matt-riley/laps/compare/v0.1.10...v0.1.11) (2026-12-27)
+
+
+### Features
+
+* measure nested Pi Codemode repeats with session-scoped fingerprints ([9666a29](https://github.com/matt-riley/laps/commit/9666a2919a873dd48f62cc5fa7e1532bd674f81f))
+
 ## [0.1.10](https://github.com/matt-riley/laps/compare/v0.1.9...v0.1.10) (2026-12-27)
 
 
