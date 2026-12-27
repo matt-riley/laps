@@ -10,7 +10,7 @@ laps   •   local Pi, Codex, Claude Code, Antigravity, OpenCode and GitHub Copi
   laps analyse [--top N]
   laps waste [--source all] [--sort calls|time|tokens] [--top N]
   laps recommend [--source all] [--top N] [--repeat-limit N]
-  laps explain SESSION_PREFIX [--top N]
+  laps explain SESSION_ID_OR_PREFIX [--top N]
   laps simulate [--read-limit 20,30,40,50]
 
   --source NAME     pi, codex, claude, antigravity (agy), opencode or copilot.
@@ -317,7 +317,15 @@ priv fn run_cli(args: Vec<str>) -> u8
         fail Usage { message: "No matching $source sessions. Check --root and filters" }
     }
     if opts.command == "explain" && h.sessions.len() > 1 {
-        fail Usage { message: "Ambiguous prefix (${h.sessions.len()} sessions). Give more characters" }
+        // A complete ID can itself be a prefix of another selected ID.
+        let matches = h.sessions.len()
+        for s in move std.mem.take(mut h.sessions) {
+            if s.id == opts.prefix { h.sessions.push(move s) }
+        }
+        if h.sessions.len() != 1 {
+            fail Usage { message: "Ambiguous prefix ($matches sessions). Give more characters" }
+        }
+        h.filtered += matches - 1
     }
     if opts.command == "waste" {
         let waste = waste_report(opts)

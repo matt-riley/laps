@@ -259,3 +259,14 @@ jq -e '.partial and .sources[0].invalid == 1 and .undated > 0' "$fixture/partial
 "$exe" doctor --source pi --root "$fixture/session.jsonl" | grep -F 'Zero confirmed repeats is inconclusive.'
 "$exe" doctor --source copilot > "$fixture/doctor.txt" || test "$?" -eq 1
 grep -E '1 invalid record$' "$fixture/doctor.txt"
+
+# An exact ID wins even when it is also a prefix. Shorter ambiguous inputs still fail.
+mkdir -p "$fixture/prefixes"
+echo '{"type":"session","id":"demo-long"}' > "$fixture/prefixes/a.jsonl"
+echo '{"type":"session","id":"demo"}' > "$fixture/prefixes/b.jsonl"
+"$exe" explain demo --root "$fixture/prefixes" --json | jq -e '
+  .detail.id == "demo" and .totals.sessions == 1 and .totals.filtered == 1'
+status=0
+"$exe" explain dem --root "$fixture/prefixes" 2> "$fixture/ambiguous.txt" || status=$?
+test "$status" = 2
+grep -F 'Ambiguous prefix (2 sessions)' "$fixture/ambiguous.txt"

@@ -88,7 +88,10 @@ laps explain SESSION_ID_PREFIX --source copilot
 ```
 
 Start with `analyse`, then copy a session prefix from a ranking into
-`explain`. Reuse the same source flags. The timeline labels nested calls
+`explain`. Reuse the same source, roots and filters. Rankings show the full
+ID when the first 12 characters are shared by multiple selected sessions.
+An exact ID takes precedence over a longer ID with the same prefix.
+The timeline labels nested calls
 with `+`, groups consecutive identical tool names from one result where
 possible, and gives the earlier JSONL line or OpenCode row for repeats. In JSON mode
 `detail.events` has one event per completed call with its 1-based source

@@ -27,3 +27,17 @@ test "a report hides bash commands even when an error repeats" {
     assert !output.contains("secret")
     assert output.contains("failed again")
 }
+
+test "ranking prefixes disambiguate against sessions outside the top rows" {
+    let a = Session { id: "01a2b84f-906a-7dc0", runs: [Run { count: 4, repeats: 2 }],
+        sequences: [Sequence { count: 3, identical: 2, batches: 3 }] }
+    let b = Session { id: "01a2b84f-906b-2222" }
+    let c = Session { id: "0123456789abcdef", retries: 1 }
+    let h = History { sessions: [move a, move b, move c] }
+    let text = render(h, Options { top: 1 })
+    assert text.contains("01a2b84f-906a-7dc0")
+    assert !text.contains("01a2b84f-906b-2222")
+    assert text.contains("0123456789ab  ") && !text.contains("0123456789abcdef")
+    assert render(h, Options { command: "simulate" }).contains("01a2b84f-906a-7dc0")
+    assert render(h, Options { json: true }).contains("0123456789abcdef")
+}
